@@ -217,14 +217,6 @@ jobs:
           cd target/release
           openssl sha256 "grin-wallet-${BUILD_LABEL}-${{ matrix.os }}-x86_64.tar.gz" > "grin-wallet-${BUILD_LABEL}-${{ matrix.os }}-x86_64-sha256sum.txt"
 
-      - name: Copy artifacts
-        shell: bash
-        run: |
-          archive="grin-wallet-${BUILD_LABEL}-${{ matrix.os }}-x86_64.tar.gz"
-          checksum="grin-wallet-${BUILD_LABEL}-${{ matrix.os }}-x86_64-sha256sum.txt"
-          remote="runner@cross_platform_actions_host:${GITHUB_WORKSPACE}/target/release"
-          scp "${remote}/${archive}" "${remote}/${checksum}" target/release/
-
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:

@@ -27,6 +27,7 @@ cd "$test_dir"
 # Create a temporary testnet wallet.
 if ! "$wallet" --testnet -p smoke-password init -h >"$test_dir/init.log" 2>&1; then
 	echo "wallet init failed" >"$log"
+	cat "$test_dir/init.log" >>"$log"
 	exit 1
 fi
 

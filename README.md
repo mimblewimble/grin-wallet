@@ -26,6 +26,8 @@ Find us:
 ## Usage
 
 To use the command-line wallet, we recommend using the latest release from the [Releases page](https://github.com/mimblewimble/grin-wallet/releases). There are distributions for Linux, MacOS and Windows.
+OpenBSD and FreeBSD release binaries require the system `sqlite3` package.
+Snap wallets live in `~/snap/grin-wallet/current/.grin/`, separate from your existing `~/.grin/` wallet.
 
 Full documentation outlining how to use the command line wallet can be found on [Grin's Wiki](https://github.com/mimblewimble/docs/wiki/Wallet-User-Guide)
 
