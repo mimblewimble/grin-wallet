@@ -114,7 +114,7 @@ jobs:
       - name: Build
         env:
           OPENSSL_STATIC: "1"
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }} --features grin_tor/tor-static
 
       - name: Check binary
         run: |
@@ -171,7 +171,7 @@ jobs:
           - name: FreeBSD
             os: freebsd
             version: "14.4"
-            install: sudo pkg install -y rust git cmake pkgconf gmake curl perl5
+            install: sudo pkg install -y rust git cmake pkgconf gmake curl perl5 sqlite3
             build: cargo build --release --locked
     steps:
       - uses: actions/checkout@v6

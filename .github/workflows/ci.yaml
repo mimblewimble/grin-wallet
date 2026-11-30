@@ -47,7 +47,7 @@ jobs:
       - name: Tests
         env:
           OPENSSL_STATIC: "1"
-        run: cargo test --release --all --locked --target ${{ matrix.target }}
+        run: cargo test --release --all --locked --target ${{ matrix.target }} --features grin_tor/tor-static
 
   macos-tests:
     name: macOS Tests
@@ -91,7 +91,7 @@ jobs:
           - name: FreeBSD
             os: freebsd
             version: "14.4"
-            install: sudo pkg install -y rust git cmake pkgconf gmake curl perl5
+            install: sudo pkg install -y rust git cmake pkgconf gmake curl perl5 sqlite3
     steps:
       - uses: actions/checkout@v6
         with:
