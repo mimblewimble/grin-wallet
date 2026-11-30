@@ -13,19 +13,49 @@ permissions:
   contents: read
 
 env:
-  BUILD_LABEL: &build-label ${{ github.ref_name == 'master' && 'latest' || github.ref_name == 'staging' && 'staging-latest' || github.ref_type == 'tag' && github.ref_name || github.sha }}
+  BUILD_LABEL: ${{ github.ref == 'refs/heads/master' && 'latest' || github.ref == 'refs/heads/staging' && 'staging-latest' || github.ref_type == 'tag' && github.ref_name || github.sha }}
 
 concurrency:
   group: cd-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      build_label: ${{ steps.tag.outputs.build_label }}
+      release: ${{ steps.tag.outputs.release }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - id: tag
+        run: |
+          release=false
+          prerelease=false
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            number='(0|[1-9][0-9]*)'
+            identifier="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+            version="^v$number\.$number\.$number(-$identifier(\.$identifier)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+            if [[ ! "$GITHUB_REF_NAME" =~ $version || ${#GITHUB_REF_NAME} -gt 129 ]]; then
+              echo "::error::Expected a v-prefixed SemVer tag that fits a Docker tag"
+              exit 1
+            fi
+            release=true
+            if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+              prerelease=true
+            fi
+          fi
+          {
+            echo "build_label=$BUILD_LABEL"
+            echo "release=$release"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
   linux-release:
+    needs: version
     name: Linux Release
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           submodules: recursive
 
@@ -59,6 +89,7 @@ jobs:
           retention-days: 14
 
   linux-musl:
+    needs: version
     name: Linux musl ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     container:
@@ -70,11 +101,11 @@ jobs:
           - arch: x86_64
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
-            image: messense/rust-musl-cross:x86_64-musl@sha256:ce75e9174325d4fbb3de85c309e2d7ca29f7500169bc4b5d2c611ff7e86d549a
+            image: ghcr.io/rust-cross/rust-musl-cross:x86_64-musl@sha256:3f1010eb48311dfde5d51f011163451940af34bd317355c4a8652ce6b4b61051
           - arch: arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            image: messense/rust-musl-cross:aarch64-musl@sha256:ecae5dd62d1c938c14f8071d36c16fa699860aace03bfb5284fb1216474d2643
+            image: ghcr.io/rust-cross/rust-musl-cross:aarch64-musl@sha256:02e790506c5f15a533bc05b3af8719b16a8a2314480f6f0fdc0166432035d9b4
     steps:
       - uses: actions/checkout@v6
         with:
@@ -121,6 +152,7 @@ jobs:
           retention-days: 14
 
   bsd:
+    needs: version
     name: ${{ matrix.name }} x86_64
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -152,9 +184,9 @@ jobs:
           operating_system: ${{ matrix.os }}
           architecture: x86-64
           version: ${{ matrix.version }}
+          cpu_count: 4
           environment_variables: BUILD_LABEL
           memory: 8G
-          cpu_count: 4
 
       - name: Install dependencies
         run: ${{ matrix.install }}
@@ -204,6 +236,7 @@ jobs:
           retention-days: 14
 
   macos-release-x86:
+    needs: version
     name: macOS Release - x86_64
     runs-on: macos-15-intel
     steps:
@@ -245,6 +278,7 @@ jobs:
           retention-days: 14
 
   macos-release-arm64:
+    needs: version
     name: macOS Release - arm64
     runs-on: macos-latest
     steps:
@@ -286,6 +320,7 @@ jobs:
           retention-days: 14
 
   windows-release:
+    needs: version
     name: Windows Release
     runs-on: windows-2022
     env:
@@ -330,23 +365,27 @@ jobs:
           retention-days: 14
 
   docker:
+    needs: version
     name: Docker
     uses: ./.github/workflows/publish-ghcr.yaml
-    permissions:
-      contents: read
-      packages: write
+    secrets:
+      GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
 
   snap:
+    needs: version
     name: Snap
     uses: ./.github/workflows/snap.yaml
     secrets: inherit
     with:
-      build_label: *build-label
+      build_label: ${{ needs.version.outputs.build_label }}
+      prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: needs.version.outputs.release == 'true'
     needs:
+      - version
       - linux-release
       - linux-musl
       - bsd
@@ -370,13 +409,14 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ needs.version.outputs.prerelease }}
           files: release/*
 
   telegram-notify:
     name: Telegram Notification
     if: always()
     needs:
+      - version
       - linux-release
       - linux-musl
       - bsd
@@ -401,6 +441,6 @@ jobs:
         <b>Docker:</b> ${{ needs.docker.result }}
         <b>Snap:</b> ${{ needs.snap.result }}
         <b>Release:</b> ${{ needs.release.result }}
-      image_tag: ${{ needs.docker.outputs.image_tag }}
+      image: ${{ needs.docker.outputs.image }}
       artifact_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       commit_message: ${{ github.event.head_commit.message }}

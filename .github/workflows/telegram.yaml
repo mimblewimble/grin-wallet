@@ -42,7 +42,7 @@ on:
     types: [opened, reopened, ready_for_review, closed]
     branches: [master, staging]
   issues:
-    types: [opened, reopened]
+    types: [opened, reopened, closed]
 
 permissions:
   contents: read
@@ -95,8 +95,8 @@ jobs:
 
           if [ -n "$NOTIFY_TITLE" ]; then
             actor=$(html_escape "$ACTOR")
-            commit_message=$(html_escape "$NOTIFY_COMMIT_MESSAGE")
             ref_name=$(html_escape "$REF_NAME")
+            commit_message=$(html_escape "${NOTIFY_COMMIT_MESSAGE:0:3000}")
             text=$(printf "<b>%s</b>\n<b>Build %s</b>" "$NOTIFY_TITLE" "$NOTIFY_STATUS")
 
             if [ -n "$NOTIFY_DETAILS" ]; then
@@ -114,7 +114,8 @@ jobs:
             elif [ -n "$NOTIFY_IMAGE_TAG" ]; then
               image_owner="${GHCR_USERNAME:-${REPOSITORY%%/*}}"
               image_name="${REPOSITORY#*/}"
-              text=$(printf "%s\n<b>Image:</b> ghcr.io/%s/%s:%s" "$text" "$image_owner" "$image_name" "$NOTIFY_IMAGE_TAG")
+              image="ghcr.io/${image_owner,,}/${image_name,,}:$NOTIFY_IMAGE_TAG"
+              text=$(printf "%s\n<b>Image:</b> %s" "$text" "$image")
             fi
 
             text=$(printf "%s\n<b>Commit:</b> <a href=\"%s\">%s</a>" \
