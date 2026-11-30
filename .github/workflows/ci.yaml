@@ -64,6 +64,7 @@ jobs:
     name: Windows Tests
     runs-on: windows-2022
     env:
+      CC_x86_64_pc_windows_msvc: clang-cl
       ROARING_ARCH: x86-64-v2
     steps:
       - name: Checkout
@@ -87,7 +88,7 @@ jobs:
           - name: OpenBSD
             os: openbsd
             version: "7.9"
-            install: sudo pkg_add rust git cmake pkgconf gmake curl
+            install: sudo pkg_add rust git cmake pkgconf gmake curl sqlite3
           - name: FreeBSD
             os: freebsd
             version: "14.4"

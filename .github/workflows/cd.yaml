@@ -166,7 +166,7 @@ jobs:
           - name: OpenBSD
             os: openbsd
             version: "7.9"
-            install: sudo pkg_add rust git cmake pkgconf gmake curl
+            install: sudo pkg_add rust git cmake pkgconf gmake curl sqlite3
             build: LZMA_API_STATIC=1 cargo build --release --locked
           - name: FreeBSD
             os: freebsd
@@ -324,6 +324,7 @@ jobs:
     name: Windows Release
     runs-on: windows-2022
     env:
+      CC_x86_64_pc_windows_msvc: clang-cl
       ROARING_ARCH: x86-64-v2
     steps:
       - name: Checkout
