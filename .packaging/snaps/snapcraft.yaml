@@ -28,9 +28,12 @@ parts:
       - libncurses5-dev
       - libncursesw5-dev
       - libssl-dev
+      - libsqlite3-dev
       - llvm
       - pkg-config
       - zlib1g-dev
+    stage-packages:
+      - libsqlite3-0
 
 apps:
   grin-wallet:
