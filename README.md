@@ -38,6 +38,12 @@ cargo build --release
 ./target/release/grin-wallet
 ```
 
+On Windows, install Visual Studio Build Tools 2022 with C++ support and the Windows SDK. Start VS Code from the **x64 Native Tools Command Prompt** so its terminal can find `cl.exe`. Then run:
+
+```bat
+cargo build --release --locked
+```
+
 ## License
 
 Apache License v2.0
