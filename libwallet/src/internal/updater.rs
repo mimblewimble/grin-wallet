@@ -911,7 +911,15 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
+	let (cur_height, _) = wallet.w2n_client().get_chain_tip()?;
 	let height = block_fees.height;
+	if height == 0 || height > cur_height + 10 || height < cur_height {
+		return Err(Error::ReceiveCoinbase(format!(
+			"Invalid block height {}, current node tip is {}",
+			height, cur_height
+		)));
+	}
+
 	let lock_height = height + global::coinbase_maturity();
 	let key_id = block_fees.key_id();
 	let parent_key_id = wallet.parent_key_id();
@@ -925,10 +933,25 @@ where
 	};
 
 	{
-		// Now acquire the wallet lock and write the new output.
+		// Now write the new coinbase output.
 		let amount = reward(block_fees.fees);
 		let commit = wallet.calc_commit_for_cache(keychain_mask, amount, &key_id)?;
 		let mut batch = wallet.batch(keychain_mask)?;
+
+		let existing = batch.get(&key_id, &None).ok();
+		if let Some(existing) = existing {
+			if !existing.is_coinbase {
+				return Err(Error::ReceiveCoinbase(
+					"Output with same key already exists and its not coinbase!".to_string(),
+				));
+			}
+			if existing.status != OutputStatus::Unconfirmed {
+				return Err(Error::ReceiveCoinbase(
+					"Coinbase output with same key already confirmed!".to_string(),
+				));
+			}
+		}
+
 		batch.save(OutputData {
 			root_key_id: parent_key_id,
 			key_id: key_id.clone(),

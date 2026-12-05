@@ -348,6 +348,10 @@ pub enum Error {
 	#[error("Stored Tx error: {0}")]
 	StoredTx(String),
 
+	/// Receive coinbase error
+	#[error("Receive coinbase error: {0}")]
+	ReceiveCoinbase(String),
+
 	/// Other
 	#[error("Generic error: {0}")]
 	GenericError(String),
