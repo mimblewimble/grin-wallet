@@ -1,5 +1,9 @@
 name: Continuous Integration
-on: [push, pull_request]
+on:
+  pull_request:
+  workflow_call:
+  push:
+    branches-ignore: [master, staging]
 
 jobs:
   clippy:
@@ -59,7 +63,6 @@ jobs:
           submodules: recursive
       - name: Tests
         run: cargo test --release --all --locked
-
   windows-tests:
     name: Windows Tests
     runs-on: windows-2022
@@ -128,21 +131,3 @@ jobs:
 
       - name: Tests
         run: cargo test --release --all --locked
-
-  telegram-notify:
-    name: Telegram Notification
-    needs: [clippy, linux-tests, musl-tests, macos-tests, windows-tests, bsd-tests]
-    if: always() && github.event_name == 'push'
-    uses: ./.github/workflows/telegram.yaml
-    secrets: inherit
-    with:
-      title: Grin Wallet CI
-      status: ${{ contains(join(needs.*.result, ','), 'failure') && 'failed' || contains(join(needs.*.result, ','), 'cancelled') && 'cancelled' || 'success' }}
-      details: |
-        <b>Clippy:</b> ${{ needs.clippy.result }}
-        <b>Linux:</b> ${{ needs.linux-tests.result }}
-        <b>musl:</b> ${{ needs.musl-tests.result }}
-        <b>macOS:</b> ${{ needs.macos-tests.result }}
-        <b>Windows:</b> ${{ needs.windows-tests.result }}
-        <b>BSD:</b> ${{ needs.bsd-tests.result }}
-      commit_message: ${{ github.event.head_commit.message }}
