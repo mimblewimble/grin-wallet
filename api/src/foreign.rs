@@ -272,8 +272,10 @@ where
 				None,
 			)?;
 		}
+		let current_height = w.w2n_client().get_chain_tip()?.0;
 		foreign::build_coinbase(
 			w,
+			current_height,
 			self.keychain_mask.as_ref(),
 			block_fees,
 			self.doctest_mode,

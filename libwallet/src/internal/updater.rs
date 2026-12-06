@@ -882,6 +882,7 @@ where
 /// Build a coinbase output and insert into wallet
 pub fn build_coinbase<C, K>(
 	wallet: &mut WalletBackend<C, K>,
+	current_height: u64,
 	keychain_mask: Option<&SecretKey>,
 	block_fees: &BlockFees,
 	test_mode: bool,
@@ -890,7 +891,8 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	let (out, kern, block_fees) = receive_coinbase(wallet, keychain_mask, block_fees, test_mode)?;
+	let (out, kern, block_fees) =
+		receive_coinbase(wallet, current_height, keychain_mask, block_fees, test_mode)?;
 
 	Ok(CbData {
 		output: out,
@@ -903,6 +905,7 @@ where
 /// Build a coinbase output and the corresponding kernel
 fn receive_coinbase<C, K>(
 	wallet: &mut WalletBackend<C, K>,
+	current_height: u64,
 	keychain_mask: Option<&SecretKey>,
 	block_fees: &BlockFees,
 	test_mode: bool,
@@ -911,12 +914,11 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	let (cur_height, _) = wallet.w2n_client().get_chain_tip()?;
 	let height = block_fees.height;
-	if height == 0 || height > cur_height + 10 || height < cur_height {
+	if height == 0 || height > current_height + 10 || height < current_height {
 		return Err(Error::ReceiveCoinbase(format!(
 			"Invalid block height {}, current node tip is {}",
-			height, cur_height
+			height, current_height
 		)));
 	}
 

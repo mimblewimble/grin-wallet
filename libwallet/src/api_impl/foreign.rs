@@ -43,6 +43,7 @@ pub fn check_version() -> VersionInfo {
 /// Build a coinbase transaction
 pub fn build_coinbase<C, K>(
 	w: &mut WalletBackend<C, K>,
+	current_height: u64,
 	keychain_mask: Option<&SecretKey>,
 	block_fees: &BlockFees,
 	test_mode: bool,
@@ -51,7 +52,7 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	updater::build_coinbase(w, keychain_mask, block_fees, test_mode)
+	updater::build_coinbase(w, current_height, keychain_mask, block_fees, test_mode)
 }
 
 /// Receive a tx as recipient
