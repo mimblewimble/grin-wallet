@@ -1,5 +1,9 @@
 name: Continuous Integration
-on: [push, pull_request]
+on:
+  pull_request:
+  workflow_call:
+  push:
+    branches-ignore: [master, staging]
 
 jobs:
   clippy:
@@ -10,22 +14,44 @@ jobs:
         with:
           submodules: recursive
       - run: rustup toolchain install 1.99.0 --profile minimal --component clippy
-      - run: cargo +1.99.0 clippy -p 'grin*' --all-targets --no-deps -- -D warnings
+      - run: cargo +1.99.0 clippy --workspace --all-targets -- -D warnings
 
   # Run tests alongside Clippy, even if lint fails
   linux-tests:
     name: Linux Tests
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        job_args: [api, config, controller, impls, libwallet, .]
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
-      - name: Test ${{ matrix.job_args }}
-        working-directory: ${{ matrix.job_args }}
-        run: cargo test --release
+      - name: Tests
+        run: cargo test --release --all --locked
+
+  musl-tests:
+    name: Linux musl ${{ matrix.arch }} Tests
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            image: ghcr.io/rust-cross/rust-musl-cross:x86_64-musl@sha256:3f1010eb48311dfde5d51f011163451940af34bd317355c4a8652ce6b4b61051
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            image: ghcr.io/rust-cross/rust-musl-cross:aarch64-musl@sha256:02e790506c5f15a533bc05b3af8719b16a8a2314480f6f0fdc0166432035d9b4
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Tests
+        env:
+          OPENSSL_STATIC: "1"
+        run: cargo test --release --all --locked --target ${{ matrix.target }} --features grin_tor/tor-static
 
   macos-tests:
     name: macOS Tests
@@ -36,15 +62,72 @@ jobs:
         with:
           submodules: recursive
       - name: Tests
-        run: cargo test --release -p 'grin*'
-
+        run: cargo test --release --all --locked
   windows-tests:
     name: Windows Tests
-    runs-on: windows-latest
+    runs-on: windows-2022
+    env:
+      CC_x86_64_pc_windows_msvc: clang-cl
+      ROARING_ARCH: x86-64-v2
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
           submodules: recursive
       - name: Tests
-        run: cargo test --release -p 'grin*' --features grin_tor/tor-static
+        run: cargo test --release --all --locked --features grin_tor/tor-static
+
+  bsd-tests:
+    name: ${{ matrix.name }} Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: cpa.sh {0}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: OpenBSD
+            os: openbsd
+            version: "7.9"
+            install: sudo pkg_add rust git cmake pkgconf gmake curl sqlite3
+          - name: FreeBSD
+            os: freebsd
+            version: "14.4"
+            install: sudo pkg install -y rust git cmake pkgconf gmake curl perl5 sqlite3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Start ${{ matrix.name }}
+        uses: cross-platform-actions/action@v1.3.0
+        with:
+          operating_system: ${{ matrix.os }}
+          architecture: x86-64
+          version: ${{ matrix.version }}
+          cpu_count: 4
+          memory: 8G
+
+      - name: Install dependencies
+        run: ${{ matrix.install }}
+
+      - name: Raise SysV semaphore limits
+        if: matrix.os == 'openbsd'
+        run: |
+          # LMDB environments created by separate doctest processes accumulate during the run.
+          sudo sysctl kern.seminfo.semmni=256
+          sudo sysctl kern.seminfo.semmns=512
+          sudo sysctl kern.seminfo.semmnu=256
+
+      - name: Build tests
+        if: matrix.os == 'openbsd'
+        run: cargo test --release --all --locked --no-run
+
+      - name: Clear Cargo cache
+        if: matrix.os == 'openbsd'
+        run: rm -rf /home/runner/.cargo/registry/cache
+
+      - name: Tests
+        run: cargo test --release --all --locked

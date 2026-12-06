@@ -35,7 +35,7 @@ thiserror = "1"
 log = "0.4"
 linefeed = "0.6"
 semver = "1.0.28"
-rustyline = "9"
+rustyline = "10"
 lazy_static = "1"
 uuid = { version = "1.23.4", features = ["v4"] }
 
