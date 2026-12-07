@@ -388,7 +388,7 @@ pub struct Context {
 	pub fee: Option<FeeFields>,
 	/// Payment proof sender address derivation path, if needed
 	pub payment_proof_derivation_index: Option<SlatepackAddressIndex>,
-	/// If late-locking, store my tranasction creation prefs
+	/// If late-locking, store my transaction creation prefs
 	/// for later
 	pub late_lock_args: Option<InitTxArgs>,
 	/// for invoice I2 Only, store the tx excess so we can
