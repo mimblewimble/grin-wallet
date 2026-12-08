@@ -800,6 +800,7 @@ where
 	{
 		let mut batch = w.batch(keychain_mask)?;
 		context.payment_proof_derivation_index = Some(address_index);
+		context.ttl_blocks = args.ttl_blocks;
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}

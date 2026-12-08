@@ -155,7 +155,13 @@ where
 	}
 	let mut sl = slate.clone();
 	let mut context = w.get_private_context(keychain_mask, sl.id.as_bytes())?;
-	check_ttl(w, &sl)?;
+
+	// Check TTL
+	let last_confirmed_height = w.last_confirmed_height()?;
+	let ttl_blocks = context.ttl_blocks.unwrap_or(0);
+	if ttl_blocks != 0 && last_confirmed_height >= ttl_blocks {
+		return Err(Error::TransactionExpired);
+	}
 	if sl.state == SlateState::Invoice2 {
 		// Add our contribution to the offset
 		sl.adjust_offset(&w.keychain(keychain_mask)?, &context)?;
