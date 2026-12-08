@@ -27,7 +27,8 @@ use std::time::Duration;
 #[macro_use]
 mod common;
 use common::{clean_output_dir, create_wallet_proxy, setup};
-use libwallet::InitTxSendArgs;
+use libwallet::slatepack::SlatepackAddressIndex;
+use libwallet::{InitTxSendArgs, SlatepackAddress};
 
 /// self send impl
 fn late_lock_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
@@ -156,6 +157,35 @@ fn late_lock_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	let (wallet2_refreshed, wallet_info) = api2.retrieve_summary_info(mask2, true, 1)?;
 	assert!(wallet2_refreshed);
 	assert_eq!(amount, wallet_info.amount_currently_spendable);
+
+	// Slate's payment proof receiver change should fail on finalize step.
+	let wallet2_dest = api2.get_slatepack_address(mask2, SlatepackAddressIndex(0))?;
+	let args = InitTxArgs {
+		payment_proof_recipient_address: Some(wallet2_dest),
+		src_acct_name: Some("mining".to_owned()),
+		amount,
+		minimum_confirmations: 2,
+		max_outputs: 500,
+		num_change_outputs: 1,
+		selection_strategy_is_use_all: false,
+		late_lock: Some(true),
+		..Default::default()
+	};
+	let mut slate = api1.init_send_tx(mask1, args)?;
+
+	slate = client1.send_tx_slate_direct("wallet2", &slate)?;
+	slate.payment_proof.as_mut().unwrap().receiver_address = SlatepackAddress::try_from(
+		"tgrin1xtxavwfgs48ckf3gk8wwgcndmn0nt4tvkl8a7ltyejjcy2mc6nfs9gm2lp",
+	)?
+	.pub_key;
+
+	let res = api1.finalize_tx(mask1, &slate);
+	assert!(res.is_err());
+	assert!(res
+		.err()
+		.unwrap()
+		.to_string()
+		.contains("Receiver address from slate does not match the original recipient address!"));
 
 	// let logging finish
 	stopper.store(false, Ordering::Relaxed);
