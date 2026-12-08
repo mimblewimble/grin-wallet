@@ -157,11 +157,12 @@ where
 	let mut context = w.get_private_context(keychain_mask, sl.id.as_bytes())?;
 
 	// Check TTL
-	let last_confirmed_height = w.last_confirmed_height()?;
+	let current_height = w.w2n_client().get_chain_tip()?.0;
 	let ttl_blocks = context.ttl_blocks.unwrap_or(0);
-	if ttl_blocks != 0 && last_confirmed_height >= ttl_blocks {
+	if ttl_blocks != 0 && current_height >= ttl_blocks {
 		return Err(Error::TransactionExpired);
 	}
+
 	if sl.state == SlateState::Invoice2 {
 		// Add our contribution to the offset
 		sl.adjust_offset(&w.keychain(keychain_mask)?, &context)?;
@@ -184,7 +185,6 @@ where
 			// Transaction was late locked, select inputs+change now
 			// and insert into original context
 
-			let current_height = w.w2n_client().get_chain_tip()?.0;
 			let mut temp_sl =
 				tx::new_tx_slate(w, context.amount, false, 2, false, args.ttl_blocks)?;
 			let temp_context = selection::build_send_tx(
