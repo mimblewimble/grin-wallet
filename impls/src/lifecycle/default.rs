@@ -157,9 +157,11 @@ where
 		let mut api_secret_path = PathBuf::from(&self.data_dir);
 		api_secret_path.push(PathBuf::from(config::API_SECRET_FILE_NAME));
 		if !api_secret_path.exists() {
-			config::init_api_secret(&api_secret_path)?;
+			grin_config::config::init_api_secret(&api_secret_path)
+				.map_err(|e| Error::IO(format!("{}", e)))?;
 		} else {
-			config::check_api_secret(&api_secret_path)?;
+			grin_config::config::check_api_secret(&api_secret_path)
+				.map_err(|e| Error::IO(format!("{}", e)))?;
 		}
 
 		Ok(())
@@ -219,6 +221,10 @@ where
 	) -> Result<Option<SecretKey>, Error> {
 		let mut data_dir_name = PathBuf::from(&self.data_dir);
 		data_dir_name.push(GRIN_WALLET_DIR);
+
+		// Set owner permissions for wallet dir.
+		grin_util::file::set_owner_permissions(&data_dir_name)?;
+
 		let data_dir_name = data_dir_name.to_str().unwrap();
 		if !WalletSeed::seed_file_exists(data_dir_name) {
 			return Err(Error::WalletSeedDoesntExist);

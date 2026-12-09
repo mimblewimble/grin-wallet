@@ -178,6 +178,12 @@ impl From<io::Error> for ConfigError {
 	}
 }
 
+impl From<grin_config::ConfigError> for ConfigError {
+	fn from(error: grin_config::ConfigError) -> ConfigError {
+		ConfigError::FileIOError(String::from(""), format!("Config error: {}", error))
+	}
+}
+
 /// Tor configuration
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TorWalletConfig {
