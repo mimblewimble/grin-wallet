@@ -175,9 +175,9 @@ where
 		password: ZeroingString,
 		test_mode: bool,
 	) -> Result<(), Error> {
-		let mut data_dir_name = PathBuf::from(&self.data_dir);
-		data_dir_name.push(GRIN_WALLET_DIR);
-		let data_dir_name = data_dir_name.to_str().unwrap();
+		let mut data_dir = PathBuf::from(&self.data_dir);
+		data_dir.push(GRIN_WALLET_DIR);
+		let data_dir_name = data_dir.to_str().unwrap();
 		if !test_mode && WalletSeed::seed_file_exists(data_dir_name) {
 			let msg = format!("Wallet seed already exists at: {}", data_dir_name);
 			return Err(Error::WalletSeedExists(msg));
@@ -191,6 +191,10 @@ where
 			test_mode,
 		)
 		.map_err(|e| Error::Lifecycle(format!("Error creating wallet seed: {}", e)))?;
+
+		// Set owner permissions for wallet dir.
+		grin_util::file::set_owner_permissions(&data_dir)?;
+
 		info!("Wallet seed file created");
 		let mut wallet: WalletBackend<C, K> =
 			match WalletBackend::new(data_dir_name, self.node_client.clone()) {

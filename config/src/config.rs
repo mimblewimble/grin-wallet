@@ -359,9 +359,6 @@ pub fn initial_setup_wallet(
 		}
 	};
 
-	// Set owner permissions for wallet dir.
-	grin_util::file::set_owner_permissions(&data_dir)?;
-
 	// Set global config instance.
 	set_global_config(config.clone());
 
