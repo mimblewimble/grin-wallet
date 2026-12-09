@@ -303,6 +303,8 @@ impl EncryptedWalletSeed {
 			Ok(s) => s,
 			Err(_) => return Err(Error::Encryption),
 		};
+		let n = nonce.try_into().map_err(|_| Error::Encryption)?;
+		let ciphertext = util::from_hex(&self.encrypted_seed).map_err(|_| Error::Encryption)?;
 		let password = password.as_bytes();
 
 		for i in [REC_ENC_ITERATIONS, OLD_ENC_ITERATIONS] {
@@ -314,25 +316,17 @@ impl EncryptedWalletSeed {
 				password,
 				&mut key,
 			);
-			let mut n = [0u8; 12];
-			n.copy_from_slice(&nonce[0..12]);
 			let unbound_key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &key).unwrap();
 			let opening_key: aead::LessSafeKey = aead::LessSafeKey::new(unbound_key);
 			let aad = aead::Aad::from(&[]);
-			let mut encrypted_seed = match util::from_hex(&self.encrypted_seed.clone()) {
-				Ok(s) => s,
-				Err(_) => return Err(Error::Encryption),
-			};
+			let mut encrypted_seed = ciphertext.clone();
 			let res = opening_key.open_in_place(
 				aead::Nonce::assume_unique_for_key(n),
 				aad,
 				&mut encrypted_seed,
 			);
-			if res.is_ok() {
-				for _ in 0..aead::AES_256_GCM.tag_len() {
-					encrypted_seed.pop();
-				}
-				return Ok(WalletSeed::from_bytes(&encrypted_seed));
+			if let Ok(seed) = res {
+				return Ok(WalletSeed::from_bytes(seed));
 			}
 		}
 		Err(Error::Encryption)
@@ -365,5 +359,9 @@ mod tests {
 		enc_wallet_seed.nonce = "wrongnonce".to_owned();
 		let decrypted_wallet_seed = enc_wallet_seed.decrypt(&password);
 		assert!(decrypted_wallet_seed.is_err());
+
+		enc_wallet_seed.nonce = "00".to_owned();
+		let err = enc_wallet_seed.decrypt(&password).unwrap_err();
+		assert_eq!(err, Error::Encryption);
 	}
 }
