@@ -364,4 +364,17 @@ mod tests {
 		let err = enc_wallet_seed.decrypt(&password).unwrap_err();
 		assert_eq!(err, Error::Encryption);
 	}
+
+	#[test]
+	fn decrypt_old_seed() {
+		let json = r#"{
+			"encrypted_seed": "93f821d4d5604bab8fb467835d517a87060b25fab1531ab6f60f0090ea3b03b5",
+			"salt": "abb6a13d10c655fe",
+			"nonce": "5ab8ddc3df1006ffb101eb6a"
+		}"#;
+		let seed: EncryptedWalletSeed = serde_json::from_str(json).unwrap();
+		let expected = WalletSeed::from_bytes(&[0; 16]);
+		assert_eq!(seed.decrypt("test").unwrap(), expected);
+		assert_eq!(seed.decrypt("wrong").unwrap_err(), Error::Encryption);
+	}
 }
