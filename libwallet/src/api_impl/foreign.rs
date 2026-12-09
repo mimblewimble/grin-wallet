@@ -179,9 +179,16 @@ where
 			if let Some(p) = &sl.payment_proof {
 				if let Some(rec) = args.payment_proof_recipient_address {
 					if rec.pub_key != p.receiver_address {
-						return Err(Error::PaymentProof("Receiver address from slate does not match the original recipient address!".to_string()));
+						return Err(Error::PaymentProof(
+							"Recipient address on slate does not match original recipient address"
+								.to_owned(),
+						));
 					}
 				}
+			} else if args.payment_proof_recipient_address.is_some() {
+				return Err(Error::PaymentProof(
+					"Expected Payment Proof for this Transaction is not present".to_owned(),
+				));
 			}
 
 			// Transaction was late locked, select inputs+change now

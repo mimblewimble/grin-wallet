@@ -185,7 +185,14 @@ fn late_lock_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 		.err()
 		.unwrap()
 		.to_string()
-		.contains("Receiver address from slate does not match the original recipient address!"));
+		.contains("Recipient address on slate does not match original recipient address"));
+
+	slate.payment_proof = None;
+	assert!(api1
+		.finalize_tx(mask1, &slate)
+		.unwrap_err()
+		.to_string()
+		.contains("Expected Payment Proof for this Transaction is not present"));
 
 	// let logging finish
 	stopper.store(false, Ordering::Relaxed);
