@@ -295,6 +295,14 @@ impl EncryptedWalletSeed {
 
 	/// Decrypt seed
 	pub fn decrypt(&self, password: &str) -> Result<WalletSeed, Error> {
+		self.decrypt_with_iterations(password, &[REC_ENC_ITERATIONS, OLD_ENC_ITERATIONS])
+	}
+
+	fn decrypt_with_iterations(
+		&self,
+		password: &str,
+		iterations: &[u32],
+	) -> Result<WalletSeed, Error> {
 		let salt = match util::from_hex(&self.salt.clone()) {
 			Ok(s) => s,
 			Err(_) => return Err(Error::Encryption),
@@ -307,7 +315,7 @@ impl EncryptedWalletSeed {
 		let ciphertext = util::from_hex(&self.encrypted_seed).map_err(|_| Error::Encryption)?;
 		let password = password.as_bytes();
 
-		for i in [REC_ENC_ITERATIONS, OLD_ENC_ITERATIONS] {
+		for &i in iterations {
 			let mut key = [0; 32];
 			pbkdf2::derive(
 				pbkdf2::PBKDF2_HMAC_SHA512,
@@ -350,6 +358,12 @@ mod tests {
 		println!("EWS: {:?}", enc_wallet_seed);
 		let decrypted_wallet_seed = enc_wallet_seed.decrypt(&password).unwrap();
 		assert_eq!(wallet_seed, decrypted_wallet_seed);
+		assert_eq!(
+			enc_wallet_seed
+				.decrypt_with_iterations(&password, &[220_000])
+				.unwrap(),
+			wallet_seed
+		);
 
 		// Wrong password
 		let decrypted_wallet_seed = enc_wallet_seed.decrypt("");
