@@ -801,6 +801,7 @@ where
 		let mut batch = w.batch(keychain_mask)?;
 		context.payment_proof_derivation_index = Some(address_index);
 		context.ttl_blocks = args.ttl_blocks;
+		context.slate_id = Some(slate.id);
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
@@ -1436,6 +1437,21 @@ where
 				if let Some(id) = tx.tx_slate_id {
 					cancelled.push(id);
 				}
+			}
+		}
+	}
+	// Delete private contexts with an expired TTL.
+	{
+		wallet_lock!(wallet_inst, w);
+		let exp_contexts = w
+			.private_context_iter()?
+			.flatten()
+			.filter(|c| Some(tip.0) > c.ttl_blocks && c.slate_id.is_some())
+			.collect::<Vec<_>>();
+		let mut batch = w.batch(keychain_mask)?;
+		for c in exp_contexts {
+			if let Some(s) = c.slate_id {
+				batch.delete_private_context(s.as_bytes())?;
 			}
 		}
 	}

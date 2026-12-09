@@ -398,6 +398,8 @@ pub struct Context {
 	#[serde(with = "secp_ser::opt_string_or_u64")]
 	#[serde(default)]
 	pub ttl_blocks: Option<u64>,
+	/// Associated slate identifier.
+	pub slate_id: Option<Uuid>,
 }
 
 impl Context {
@@ -448,6 +450,7 @@ impl Context {
 			late_lock_args: None,
 			calculated_excess: None,
 			ttl_blocks: None,
+			slate_id: None,
 		}
 	}
 }
