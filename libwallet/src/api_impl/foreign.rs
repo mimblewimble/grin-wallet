@@ -175,6 +175,22 @@ where
 		let parent_key_id = context.parent_key_id.clone();
 
 		if let Some(args) = context.late_lock_args.take() {
+			// Check if provided receiver address from payment proof matches with saved recipient.
+			if let Some(p) = &sl.payment_proof {
+				if let Some(rec) = args.payment_proof_recipient_address {
+					if rec.pub_key != p.receiver_address {
+						return Err(Error::PaymentProof(
+							"Recipient address on slate does not match original recipient address"
+								.to_owned(),
+						));
+					}
+				}
+			} else if args.payment_proof_recipient_address.is_some() {
+				return Err(Error::PaymentProof(
+					"Expected Payment Proof for this Transaction is not present".to_owned(),
+				));
+			}
+
 			// Transaction was late locked, select inputs+change now
 			// and insert into original context
 
