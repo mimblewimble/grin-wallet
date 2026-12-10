@@ -223,16 +223,17 @@ where
 		create_mask: bool,
 		use_test_rng: bool,
 	) -> Result<Option<SecretKey>, Error> {
-		let mut data_dir_name = PathBuf::from(&self.data_dir);
-		data_dir_name.push(GRIN_WALLET_DIR);
+		let mut data_dir = PathBuf::from(&self.data_dir);
+		data_dir.push(GRIN_WALLET_DIR);
 
-		// Set owner permissions for wallet dir.
-		grin_util::file::set_owner_permissions(&data_dir_name)?;
-
-		let data_dir_name = data_dir_name.to_str().unwrap();
+		let data_dir_name = data_dir.to_str().unwrap();
 		if !WalletSeed::seed_file_exists(data_dir_name) {
 			return Err(Error::WalletSeedDoesntExist);
 		}
+
+		// Set owner permissions for wallet dir.
+		grin_util::file::set_owner_permissions(&data_dir)?;
+
 		let mut wallet: WalletBackend<C, K> =
 			match WalletBackend::new(data_dir_name, self.node_client.clone()) {
 				Err(e) => {
