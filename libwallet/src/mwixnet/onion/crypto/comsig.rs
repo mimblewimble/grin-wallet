@@ -23,10 +23,12 @@ use byteorder::{BigEndian, ByteOrder};
 use grin_core::ser::{self, Readable, Reader, Writeable, Writer};
 use rand::rngs::mock::StepRng;
 use thiserror::Error;
+use zeroize::ZeroizeOnDrop;
 
 /// A generalized Schnorr signature with a pedersen commitment value & blinding factors as the keys
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, ZeroizeOnDrop)]
 pub struct ComSignature {
+	#[zeroize(skip)]
 	pub_nonce: Commitment,
 	s: SecretKey,
 	t: SecretKey,
