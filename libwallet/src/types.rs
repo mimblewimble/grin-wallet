@@ -20,6 +20,7 @@ use crate::error::Error;
 use crate::slate_versions::ser as dalek_ser;
 use crate::slatepack::SlatepackAddressIndex;
 use crate::{InitTxArgs, SlateState, WalletBackend};
+
 use chrono::prelude::*;
 use ed25519_dalek::Signature as DalekSignature;
 use ed25519_dalek::VerifyingKey as DalekPublicKey;
@@ -39,6 +40,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use std::{cmp, fmt};
 use uuid::Uuid;
+use zeroize::ZeroizeOnDrop;
 
 /// Combined trait to allow dynamic wallet dispatch
 pub trait WalletInst<'a, L, C, K>: Send + Sync
@@ -361,10 +363,11 @@ impl fmt::Display for OutputStatus {
 /// Verified against `max_tx_weight()` below.
 const MAX_CONTEXT_SIZE: usize = 4 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, ZeroizeOnDrop)]
 /// Holds the context for a single aggsig transaction
 pub struct Context {
 	/// Parent key id
+	#[zeroize(skip)]
 	pub parent_key_id: Identifier,
 	/// Secret key (of which public is shared)
 	pub sec_key: SecretKey,
@@ -377,22 +380,28 @@ pub struct Context {
 	pub initial_sec_nonce: SecretKey,
 	/// store my outputs + amounts between invocations
 	/// Id, mmr_index (if known), amount
+	#[zeroize(skip)]
 	pub output_ids: Vec<(Identifier, Option<u64>, u64)>,
 	/// store my inputs
 	/// Id, mmr_index (if known), amount
+	#[zeroize(skip)]
 	pub input_ids: Vec<(Identifier, Option<u64>, u64)>,
 	/// store amount, so we can remove from slate if not
 	/// needed by the other party
 	pub amount: u64,
 	/// store the calculated fee
+	#[zeroize(skip)]
 	pub fee: Option<FeeFields>,
 	/// Payment proof sender address derivation path, if needed
+	#[zeroize(skip)]
 	pub payment_proof_derivation_index: Option<SlatepackAddressIndex>,
 	/// If late-locking, store my transaction creation prefs
 	/// for later
+	#[zeroize(skip)]
 	pub late_lock_args: Option<InitTxArgs>,
 	/// for invoice I2 Only, store the tx excess so we can
 	/// remove it from the slate on return
+	#[zeroize(skip)]
 	pub calculated_excess: Option<pedersen::Commitment>,
 }
 
@@ -1060,7 +1069,7 @@ mod tests {
 			protocol_ver,
 			DeserializationMode::Full,
 		);
-		assert_eq!(read.unwrap_err(), ser::Error::TooLargeReadErr);
+		assert_eq!(read.err(), Some(ser::Error::TooLargeReadErr));
 
 		let parent = ExtKeychainPath::new(1, 1, 0, 0, 0).to_identifier();
 		let sender_keychain = ExtKeychain::from_random_seed(true).unwrap();

@@ -15,12 +15,12 @@
 use crate::blake2;
 use core::num::NonZeroU32;
 use rand::{thread_rng, Rng};
+use ring::aead;
+use ring::pbkdf2;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-
-use ring::aead;
-use ring::pbkdf2;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::keychain::{mnemonic, Keychain};
 use crate::util::{self, ToHex};
@@ -28,7 +28,7 @@ use crate::Error;
 
 pub const SEED_FILE: &str = "wallet.seed";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq, ZeroizeOnDrop)]
 pub struct WalletSeed(Vec<u8>);
 
 impl WalletSeed {
@@ -272,9 +272,10 @@ impl EncryptedWalletSeed {
 			&mut key,
 		);
 
-		let content = seed.0.to_vec();
-		let mut enc_bytes = content;
+		let mut enc_bytes = seed.0.clone();
 		let unbound_key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &key).unwrap();
+		key.zeroize();
+
 		let sealing_key: aead::LessSafeKey = aead::LessSafeKey::new(unbound_key);
 		let aad = aead::Aad::from(&[]);
 		let res = sealing_key.seal_in_place_append_tag(
@@ -325,6 +326,8 @@ impl EncryptedWalletSeed {
 				&mut key,
 			);
 			let unbound_key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &key).unwrap();
+			key.zeroize();
+
 			let opening_key: aead::LessSafeKey = aead::LessSafeKey::new(unbound_key);
 			let aad = aead::Aad::from(&[]);
 			let mut encrypted_seed = ciphertext.clone();
@@ -357,12 +360,12 @@ mod tests {
 			EncryptedWalletSeed::from_seed(&wallet_seed, password.clone()).unwrap();
 		println!("EWS: {:?}", enc_wallet_seed);
 		let decrypted_wallet_seed = enc_wallet_seed.decrypt(&password).unwrap();
-		assert_eq!(wallet_seed, decrypted_wallet_seed);
-		assert_eq!(
+		assert!(wallet_seed == decrypted_wallet_seed);
+		assert!(
 			enc_wallet_seed
 				.decrypt_with_iterations(&password, &[220_000])
-				.unwrap(),
-			wallet_seed
+				.unwrap()
+				== wallet_seed
 		);
 
 		// Wrong password
@@ -375,8 +378,8 @@ mod tests {
 		assert!(decrypted_wallet_seed.is_err());
 
 		enc_wallet_seed.nonce = "00".to_owned();
-		let err = enc_wallet_seed.decrypt(&password).unwrap_err();
-		assert_eq!(err, Error::Encryption);
+		let res = enc_wallet_seed.decrypt(&password);
+		assert_eq!(res.err(), Some(Error::Encryption));
 	}
 
 	#[test]
@@ -388,7 +391,7 @@ mod tests {
 		}"#;
 		let seed: EncryptedWalletSeed = serde_json::from_str(json).unwrap();
 		let expected = WalletSeed::from_bytes(&[0; 16]);
-		assert_eq!(seed.decrypt("test").unwrap(), expected);
-		assert_eq!(seed.decrypt("wrong").unwrap_err(), Error::Encryption);
+		assert!(seed.decrypt("test").unwrap() == expected);
+		assert_eq!(seed.decrypt("wrong").err(), Some(Error::Encryption));
 	}
 }
