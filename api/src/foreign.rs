@@ -404,7 +404,9 @@ where
 	/// This function posts to the node if the `post_automatically`
 	/// argument is sent to true. Posting can be done in separately via the
 	/// [`post_tx`](struct.Owner.html#method.post_tx) function.
-	/// A TTL requires a live node even when posting is disabled
+	///
+	/// Any TTL, including one set by the other wallet, requires a live node
+	/// even when posting is disabled
 	///
 	/// This function also stores the final transaction in the user's wallet files for retrieval
 	/// via the [`get_stored_tx`](struct.Owner.html#method.get_stored_tx) function.

@@ -1039,6 +1039,7 @@ where
 	/// creation.
 	///
 	/// Invoice expiry is checked when paying
+	///
 	/// Only the payer's TTL auto-cancels locked inputs
 	///
 	/// Callers should note that no prompting of the user will be done by this function
@@ -1243,7 +1244,8 @@ where
 	/// Note that this function DOES NOT POST the transaction to a node
 	/// for validation. This is done in separately via the
 	/// [`post_tx`](struct.Owner.html#method.post_tx) function.
-	/// Finalizing a TTL transaction requires a live node
+	///
+	/// Any TTL, including one set by the other wallet, requires a live node
 	///
 	/// This function also stores the final transaction in the user's wallet files for retrieval
 	/// via the [`get_stored_tx`](struct.Owner.html#method.get_stored_tx) function.

@@ -106,9 +106,8 @@ pub struct Slate {
 	pub amount: u64,
 	/// fee amount and shift
 	pub fee_fields: FeeFields,
-	/// TTL, the block height at which wallets
-	/// should refuse to process the transaction and unlock all
-	/// associated outputs
+	/// Expiry height, or 0 for no TTL
+	/// A nonzero value stops further slate processing at this height
 	pub ttl_cutoff_height: u64,
 	/// Kernel Features flag -
 	///     0: plain

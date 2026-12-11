@@ -153,7 +153,7 @@ where
 		&& context.ttl_cutoff_height.is_none()
 	{
 		return Err(Error::Compatibility(
-			"Local TTL unknown; lock with original slate or restart".into(),
+			"Lock the original slate or restart this legacy send".into(),
 		));
 	}
 	let received_outputs: Vec<_> = wallet
@@ -198,7 +198,10 @@ where
 			.ttl_cutoff_height
 			.filter(|height| *height != 0)
 			.or_else(|| {
-				(slate.state == SlateState::Standard1 && slate.ttl_cutoff_height != 0)
+				((slate.state == SlateState::Standard1
+					|| (slate.state == SlateState::Invoice2
+						&& context.ttl_cutoff_height.is_none()))
+					&& slate.ttl_cutoff_height != 0)
 					.then_some(slate.ttl_cutoff_height)
 			});
 

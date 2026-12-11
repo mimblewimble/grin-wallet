@@ -464,6 +464,41 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 			.get_private_context(mask1, legacy_late_with_ttl.id.as_bytes())
 			.is_err());
 	}
+	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);
+	let legacy_invoice = api2.issue_invoice_tx(
+		mask2,
+		IssueInvoiceTxArgs {
+			amount: 1_000_000_000,
+			..Default::default()
+		},
+	)?;
+	let legacy_payment = api1.process_invoice_tx(
+		mask1,
+		&legacy_invoice,
+		InitTxArgs {
+			ttl_blocks: Some(2),
+			minimum_confirmations: 2,
+			..Default::default()
+		},
+	)?;
+	{
+		// Simulate a pre-upgrade invoice context
+		wallet_inst!(wallet1, w);
+		let mut context = w.get_private_context(mask1, legacy_payment.id.as_bytes())?;
+		context.ttl_cutoff_height = None;
+		let mut batch = w.batch(mask1)?;
+		batch.save_private_context(legacy_payment.id.as_bytes(), &context)?;
+		batch.commit()?;
+	}
+	api1.tx_lock_outputs(mask1, &legacy_payment)?;
+	let (_, txs) = api1.retrieve_txs(mask1, false, None, Some(legacy_payment.id), None)?;
+	assert_eq!(
+		txs[0].ttl_cutoff_height,
+		Some(legacy_payment.ttl_cutoff_height)
+	);
+	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 2, false);
+	let (_, txs) = api1.retrieve_txs(mask1, true, None, Some(legacy_payment.id), None)?;
+	assert_eq!(txs[0].tx_type, TxLogEntryType::TxSentCancelled);
 
 	// let logging finish
 	stopper.store(false, Ordering::Relaxed);
