@@ -15,7 +15,7 @@
 use byteorder::{BigEndian, WriteBytesExt};
 use std::fs;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use uuid::Uuid;
 
@@ -28,6 +28,7 @@ use crate::{
 };
 use grin_core::core::Transaction;
 use grin_core::ser;
+use grin_core::ser::{BinReader, ProtocolVersion, Reader};
 use grin_keychain::{ChildNumber, ExtKeychain, Identifier, Keychain, SwitchCommitmentType};
 use grin_store::{option_to_not_found, Store};
 use grin_util::secp::constants::SECRET_KEY_SIZE;
@@ -958,7 +959,7 @@ where
 	/// Delete the private context by filter.
 	pub fn delete_private_contexts_by_filter(
 		&mut self,
-		filter: impl Fn(&Context) -> bool,
+		filter: impl Fn(&Context, Uuid) -> bool,
 	) -> Result<(), Error> {
 		let protocol_version = self.db.protocol_version();
 		let context_iter = self
@@ -971,12 +972,27 @@ where
 				);
 				Ok((key.to_vec(), ctx.map_err(Error::Deser)))
 			});
+
+		let mut iter_db_error = false;
 		let to_delete = context_iter?
+			.filter(|res| match res {
+				Ok(_) => true,
+				Err(_) => {
+					iter_db_error = true;
+					false
+				}
+			})
 			.flatten()
 			.filter(|(key, ctx)| match ctx {
-				Ok(c) => filter(c),
+				Ok(c) => {
+					if let Ok(slate_id) = uuid_from_context_key(protocol_version, key) {
+						filter(c, slate_id)
+					} else {
+						false
+					}
+				}
 				Err(_) => {
-					if let Ok(slate_id) = Uuid::from_slice(key) {
+					if let Ok(slate_id) = uuid_from_context_key(protocol_version, key) {
 						warn!("Can not read private tx context with slate id {}", slate_id);
 					}
 					false
@@ -984,6 +1000,9 @@ where
 			})
 			.map(|(key, _)| key)
 			.collect::<Vec<_>>();
+		if iter_db_error {
+			warn!("Can not read some private tx context records");
+		}
 		for key in to_delete {
 			self.db.delete(Some(PRIVATE_TX_CONTEXT_PREFIX), &key)?;
 		}
@@ -1002,4 +1021,28 @@ fn to_key_u64<K: AsRef<[u8]>>(k: K, val: u64) -> Vec<u8> {
 	let mut res = k.as_ref().to_vec();
 	res.write_u64::<BigEndian>(val).unwrap();
 	res
+}
+
+/// Extract slate id from provided private tx context key as first 16 bytes.
+fn uuid_from_context_key(v: ProtocolVersion, key: &[u8]) -> Result<Uuid, Error> {
+	let mut cursor = Cursor::new(key);
+	let mut r = BinReader::new(&mut cursor, v, ser::DeserializationMode::default());
+	let k = r.read_fixed_bytes(16).map_err(Error::Deser)?;
+	Uuid::from_slice(&k).map_err(|_| Error::Backend("Can not convert slice to UUID".to_string()))
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	use crate::backend::to_key_u64;
+	use uuid::Uuid;
+
+	#[test]
+	fn extract_uuid_from_key() {
+		let original = Uuid::new_v4();
+		let key = to_key_u64(original.as_bytes(), 1);
+		let uuid = uuid_from_context_key(ProtocolVersion(3), &key).unwrap();
+		assert_eq!(original, uuid);
+	}
 }

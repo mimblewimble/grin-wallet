@@ -103,7 +103,7 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 		mask1,
 		&invoice,
 		InitTxArgs {
-			ttl_blocks: Some(2),
+			ttl_blocks: Some(3),
 			minimum_confirmations: 2,
 			..Default::default()
 		},
@@ -136,8 +136,8 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	assert_eq!(tx.tx_type, TxLogEntryType::TxSentCancelled);
 	{
 		wallet_inst!(wallet1, w);
-		// No tx log before locking the invoice payment
-		assert!(w.get_private_context(mask1, payment.id.as_bytes()).is_ok());
+		// Expired context was deleted
+		assert!(w.get_private_context(mask1, payment.id.as_bytes()).is_err());
 	}
 
 	// Should also be gone in wallet 2, and output gone
@@ -195,7 +195,7 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 		// The log sweep leaves unlocked contexts alone
 		assert!(w.get_private_context(mask1, late.id.as_bytes()).is_ok());
 	}
-	// The locked send is cancelled and its context is gone
+	// The locked send is canceled and its context is gone
 	let (_, txs) = api1.retrieve_txs(mask1, true, None, Some(slate.id), None)?;
 	assert_eq!(txs[0].tx_type, TxLogEntryType::TxSentCancelled);
 	{

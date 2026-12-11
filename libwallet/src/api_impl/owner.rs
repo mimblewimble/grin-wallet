@@ -1451,10 +1451,13 @@ where
 	// Delete private contexts with an expired TTL.
 	{
 		wallet_lock!(wallet_inst, w);
+		let txs = { updater::retrieve_txs(w, None, None, None, Some(&parent_key_id), false)? };
 		let mut batch = w.batch(keychain_mask)?;
-		batch.delete_private_contexts_by_filter(|c| {
-			if let Some(ttl) = c.ttl_cutoff_height {
-				return tip.0 > ttl;
+		batch.delete_private_contexts_by_filter(|c, slate_id| {
+			if !txs.iter().any(|tx| tx.tx_slate_id == Some(slate_id)) {
+				if let Some(ttl) = c.ttl_cutoff_height {
+					return tip.0 > ttl;
+				}
 			}
 			false
 		})?;
