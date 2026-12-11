@@ -74,6 +74,12 @@ where
 	if ret_slate.state != SlateState::Standard1 {
 		return Err(Error::SlateState);
 	}
+	if w.has_context(&ret_slate.id)? {
+		let context = w.get_private_context(keychain_mask, ret_slate.id.as_bytes())?;
+		ret_slate.ttl_cutoff_height = context
+			.cutoff_height(ret_slate.ttl_cutoff_height)
+			.unwrap_or(0);
+	}
 	check_ttl(w, &ret_slate)?;
 	let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
 	// Don't do this multiple times
@@ -143,8 +149,19 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
+	let mut stored_cutoff: Option<u64> = None;
 	for entry in w.tx_log_iter()? {
 		let entry = entry?;
+		if entry.tx_slate_id == Some(slate.id)
+			&& matches!(
+				entry.tx_type,
+				TxLogEntryType::TxSent | TxLogEntryType::TxReceived
+			) {
+			stored_cutoff = stored_cutoff
+				.into_iter()
+				.chain(entry.ttl_cutoff_height)
+				.min();
+		}
 		if entry.tx_slate_id == Some(slate.id)
 			&& matches!(
 				entry.tx_type,
@@ -156,11 +173,16 @@ where
 	let mut sl = slate.clone();
 	let mut context = w.get_private_context(keychain_mask, sl.id.as_bytes())?;
 
-	// Check TTL
-	let current_height = w.w2n_client().get_chain_tip()?.0;
-	let ttl_blocks = context.ttl_blocks.unwrap_or(0);
-	if ttl_blocks != 0 && current_height >= ttl_blocks {
-		return Err(Error::TransactionExpired);
+	let cutoff = context
+		.cutoff_height(sl.ttl_cutoff_height)
+		.into_iter()
+		.chain(stored_cutoff)
+		.min();
+	sl.ttl_cutoff_height = cutoff.unwrap_or(0);
+	if let Some(cutoff) = cutoff {
+		if w.w2n_client().get_chain_tip()?.0 >= cutoff {
+			return Err(Error::TransactionExpired);
+		}
 	}
 
 	if sl.state == SlateState::Invoice2 {
@@ -185,6 +207,7 @@ where
 			// Transaction was late locked, select inputs+change now
 			// and insert into original context
 
+			let current_height = w.w2n_client().get_chain_tip()?.0;
 			let mut temp_sl =
 				tx::new_tx_slate(w, context.amount, false, 2, false, args.ttl_blocks)?;
 			let temp_context = selection::build_send_tx(

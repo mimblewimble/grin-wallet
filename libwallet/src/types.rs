@@ -394,15 +394,18 @@ pub struct Context {
 	/// for invoice I2 Only, store the tx excess so we can
 	/// remove it from the slate on return
 	pub calculated_excess: Option<pedersen::Commitment>,
-	/// Number of blocks from current after which TX should be ignored
+	/// Absolute expiry height
 	#[serde(with = "secp_ser::opt_string_or_u64")]
 	#[serde(default)]
-	pub ttl_blocks: Option<u64>,
-	/// Associated slate identifier.
-	pub slate_id: Option<Uuid>,
+	pub ttl_cutoff_height: Option<u64>,
 }
 
 impl Context {
+	pub(crate) fn cutoff_height(&self, slate_cutoff: u64) -> Option<u64> {
+		let slate_cutoff = (slate_cutoff != 0).then_some(slate_cutoff);
+		self.ttl_cutoff_height.into_iter().chain(slate_cutoff).min()
+	}
+
 	/// Create a new context with defaults
 	pub fn new(
 		secp: &Secp256k1,
@@ -449,8 +452,7 @@ impl Context {
 			payment_proof_derivation_index: None,
 			late_lock_args: None,
 			calculated_excess: None,
-			ttl_blocks: None,
-			slate_id: None,
+			ttl_cutoff_height: None,
 		}
 	}
 }
@@ -1017,6 +1019,17 @@ mod tests {
 
 		let none2 = serde_json::from_str::<TestSer>("{}").unwrap();
 		assert_eq!(none, none2);
+	}
+
+	#[test]
+	fn context_cutoff_default() {
+		let parent = ExtKeychainPath::new(1, 1, 0, 0, 0).to_identifier();
+		let keychain = ExtKeychain::from_random_seed(true).unwrap();
+		let context = Context::new(keychain.secp(), &parent, false, true);
+		let mut value = serde_json::to_value(context).unwrap();
+		value.as_object_mut().unwrap().remove("ttl_cutoff_height");
+		let old: Context = serde_json::from_value(value).unwrap();
+		assert_eq!(old.cutoff_height(0), None);
 	}
 
 	#[test]

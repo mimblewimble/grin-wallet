@@ -120,7 +120,7 @@ pub fn lock_tx_context<C, K>(
 	keychain_mask: Option<&SecretKey>,
 	slate: &Slate,
 	current_height: u64,
-	context: &Context,
+	mut context: Context,
 	excess_override: Option<pedersen::Commitment>,
 ) -> Result<(), Error>
 where
@@ -185,10 +185,11 @@ where
 		let filename = format!("{}.grintx", slate_id);
 		t.stored_tx = Some(filename);
 		t.fee = context.fee;
-		t.ttl_cutoff_height = match slate.ttl_cutoff_height {
-			0 => None,
-			n => Some(n),
-		};
+		t.ttl_cutoff_height = context.cutoff_height(slate.ttl_cutoff_height);
+		if t.ttl_cutoff_height != context.ttl_cutoff_height {
+			context.ttl_cutoff_height = t.ttl_cutoff_height;
+			batch.save_private_context(slate_id.as_bytes(), &context)?;
+		}
 
 		if let Ok(e) = slate.calc_excess(keychain.secp()) {
 			t.kernel_excess = Some(e)

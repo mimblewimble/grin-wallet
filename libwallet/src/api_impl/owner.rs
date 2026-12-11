@@ -327,34 +327,33 @@ where
 			Ok(_) => Ok(()),
 			Err(_) => {
 				// Collect indexes for transactions.
-				let collect_indexes =
-					|outstanding: bool,
-					 secret_indices: &Vec<SlatepackAddressIndex>|
-					 -> Result<Vec<SlatepackAddressIndex>, Error> {
-						wallet_lock!(wallet_inst, w);
-						let mut indices: Vec<SlatepackAddressIndex> = w
-							.tx_log_iter()?
-							.flatten()
-							.filter(|tx| {
-								let tx_type = if outstanding {
-									!tx.confirmed
-										&& (tx.tx_type == TxLogEntryType::TxReceived
-											|| tx.tx_type == TxLogEntryType::TxSent
-											|| tx.tx_type == TxLogEntryType::TxReverted)
-								} else {
-									tx.confirmed
-										&& tx.tx_type != TxLogEntryType::TxReceivedCancelled
-										&& tx.tx_type != TxLogEntryType::TxSentCancelled
-								};
-								tx_type && tx.parent_key_id == w.parent_key_id()
-							})
-							.filter_map(|t| t.address_index)
-							.filter(|i| !secret_indices.contains(i))
-							.collect();
-						indices.sort_unstable();
-						indices.dedup();
-						Ok(indices)
-					};
+				let collect_indexes = |outstanding: bool,
+				                       secret_indices: &Vec<SlatepackAddressIndex>|
+				 -> Result<Vec<SlatepackAddressIndex>, Error> {
+					wallet_lock!(wallet_inst, w);
+					let mut indices: Vec<SlatepackAddressIndex> = w
+						.tx_log_iter()?
+						.flatten()
+						.filter(|tx| {
+							let tx_type = if outstanding {
+								!tx.confirmed
+									&& (tx.tx_type == TxLogEntryType::TxReceived
+										|| tx.tx_type == TxLogEntryType::TxSent
+										|| tx.tx_type == TxLogEntryType::TxReverted)
+							} else {
+								tx.confirmed
+									&& tx.tx_type != TxLogEntryType::TxReceivedCancelled
+									&& tx.tx_type != TxLogEntryType::TxSentCancelled
+							};
+							tx_type && tx.parent_key_id == w.parent_key_id()
+						})
+						.filter_map(|t| t.address_index)
+						.filter(|i| !secret_indices.contains(i))
+						.collect();
+					indices.sort_unstable();
+					indices.dedup();
+					Ok(indices)
+				};
 				let mut indexes = collect_indexes(true, &secret_indices)?;
 				match try_decrypt_with(&mut indexes) {
 					Ok(_) => Ok(()),
@@ -612,14 +611,12 @@ where
 			.1
 			.iter()
 			.filter(|t| t.tx_type == TxLogEntryType::TxSent)
-			.count()
-			== 1
+			.count() == 1
 		&& txs
 			.1
 			.iter()
 			.filter(|t| t.tx_type == TxLogEntryType::TxReceived)
-			.count()
-			== 1
+			.count() == 1
 	{
 		txs.1.retain(|t| t.tx_type == TxLogEntryType::TxSent);
 	}
@@ -800,8 +797,8 @@ where
 	{
 		let mut batch = w.batch(keychain_mask)?;
 		context.payment_proof_derivation_index = Some(address_index);
-		context.ttl_blocks = args.ttl_blocks;
-		context.slate_id = Some(slate.id);
+		context.ttl_cutoff_height =
+			(slate.ttl_cutoff_height != 0).then_some(slate.ttl_cutoff_height);
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
@@ -929,7 +926,12 @@ where
 
 	// update ttl if desired
 	if let Some(b) = args.ttl_blocks {
-		ret_slate.ttl_cutoff_height = height + b;
+		let local_cutoff = height.saturating_add(b);
+		ret_slate.ttl_cutoff_height = if ret_slate.ttl_cutoff_height == 0 {
+			local_cutoff
+		} else {
+			ret_slate.ttl_cutoff_height.min(local_cutoff)
+		};
 	}
 
 	// if this is compact mode, we need to create the transaction now
@@ -985,6 +987,8 @@ where
 	// receive the transaction back
 	{
 		let mut batch = w.batch(keychain_mask)?;
+		context.ttl_cutoff_height =
+			(ret_slate.ttl_cutoff_height != 0).then_some(ret_slate.ttl_cutoff_height);
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
@@ -1026,7 +1030,7 @@ where
 	}
 
 	let height = w.w2n_client().get_chain_tip()?.0;
-	selection::lock_tx_context(w, keychain_mask, &sl, height, &context, excess_override)
+	selection::lock_tx_context(w, keychain_mask, &sl, height, context, excess_override)
 }
 
 /// Finalize slate
@@ -1437,21 +1441,6 @@ where
 				if let Some(id) = tx.tx_slate_id {
 					cancelled.push(id);
 				}
-			}
-		}
-	}
-	// Delete private contexts with an expired TTL.
-	{
-		wallet_lock!(wallet_inst, w);
-		let exp_contexts = w
-			.private_context_iter()?
-			.flatten()
-			.filter(|c| Some(tip.0) > c.ttl_blocks && c.slate_id.is_some())
-			.collect::<Vec<_>>();
-		let mut batch = w.batch(keychain_mask)?;
-		for c in exp_contexts {
-			if let Some(s) = c.slate_id {
-				batch.delete_private_context(s.as_bytes())?;
 			}
 		}
 	}
