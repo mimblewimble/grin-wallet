@@ -394,16 +394,20 @@ pub struct Context {
 	/// for invoice I2 Only, store the tx excess so we can
 	/// remove it from the slate on return
 	pub calculated_excess: Option<pedersen::Commitment>,
-	/// Absolute expiry height
+	/// Own cutoff height, 0 for no TTL and None if not recorded
 	#[serde(with = "secp_ser::opt_string_or_u64")]
 	#[serde(default)]
 	pub ttl_cutoff_height: Option<u64>,
 }
 
 impl Context {
-	pub(crate) fn cutoff_height(&self, slate_cutoff: u64) -> Option<u64> {
+	pub(crate) fn cutoff_height(local_cutoff: Option<u64>, slate_cutoff: u64) -> Option<u64> {
 		let slate_cutoff = (slate_cutoff != 0).then_some(slate_cutoff);
-		self.ttl_cutoff_height.into_iter().chain(slate_cutoff).min()
+		local_cutoff
+			.filter(|height| *height != 0)
+			.into_iter()
+			.chain(slate_cutoff)
+			.min()
 	}
 
 	/// Create a new context with defaults
@@ -1029,7 +1033,7 @@ mod tests {
 		let mut value = serde_json::to_value(context).unwrap();
 		value.as_object_mut().unwrap().remove("ttl_cutoff_height");
 		let old: Context = serde_json::from_value(value).unwrap();
-		assert_eq!(old.cutoff_height(0), None);
+		assert_eq!(old.ttl_cutoff_height, None);
 	}
 
 	#[test]

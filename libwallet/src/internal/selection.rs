@@ -15,7 +15,7 @@
 //! Selection of inputs for building transactions
 
 use crate::error::Error;
-use crate::slate::Slate;
+use crate::slate::{Slate, SlateState};
 use crate::types::*;
 use crate::{address, WalletBackend};
 use grin_core::core::amount_to_hr_string;
@@ -120,7 +120,7 @@ pub fn lock_tx_context<C, K>(
 	keychain_mask: Option<&SecretKey>,
 	slate: &Slate,
 	current_height: u64,
-	mut context: Context,
+	context: &Context,
 	excess_override: Option<pedersen::Commitment>,
 ) -> Result<(), Error>
 where
@@ -147,6 +147,14 @@ where
 		if entry.tx_type == TxLogEntryType::TxReceived {
 			received.push(entry);
 		}
+	}
+	if slate.state == SlateState::Standard2
+		&& slate.ttl_cutoff_height != 0
+		&& context.ttl_cutoff_height.is_none()
+	{
+		return Err(Error::Compatibility(
+			"Local TTL unknown; lock with original slate or restart".into(),
+		));
 	}
 	let received_outputs: Vec<_> = wallet
 		.iter()?
@@ -185,11 +193,14 @@ where
 		let filename = format!("{}.grintx", slate_id);
 		t.stored_tx = Some(filename);
 		t.fee = context.fee;
-		t.ttl_cutoff_height = context.cutoff_height(slate.ttl_cutoff_height);
-		if t.ttl_cutoff_height != context.ttl_cutoff_height {
-			context.ttl_cutoff_height = t.ttl_cutoff_height;
-			batch.save_private_context(slate_id.as_bytes(), &context)?;
-		}
+		// Only our cutoff may auto-cancel a send
+		t.ttl_cutoff_height = context
+			.ttl_cutoff_height
+			.filter(|height| *height != 0)
+			.or_else(|| {
+				(slate.state == SlateState::Standard1 && slate.ttl_cutoff_height != 0)
+					.then_some(slate.ttl_cutoff_height)
+			});
 
 		if let Ok(e) = slate.calc_excess(keychain.secp()) {
 			t.kernel_excess = Some(e)

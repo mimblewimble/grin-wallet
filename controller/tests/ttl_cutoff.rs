@@ -103,12 +103,13 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 		mask1,
 		&invoice,
 		InitTxArgs {
-			ttl_blocks: Some(3),
+			ttl_blocks: Some(2),
 			minimum_confirmations: 2,
 			..Default::default()
 		},
 	)?;
 	assert_eq!(payment.ttl_cutoff_height, invoice.ttl_cutoff_height);
+	let mut expired_invoice = invoice;
 
 	let mut slate = client1.send_tx_slate_direct("wallet2", &slate_i)?;
 	slate.ttl_cutoff_height = 0;
@@ -136,7 +137,6 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	assert_eq!(tx.tx_type, TxLogEntryType::TxSentCancelled);
 	{
 		wallet_inst!(wallet1, w);
-		// Expired context was deleted
 		assert!(w.get_private_context(mask1, payment.id.as_bytes()).is_err());
 	}
 
@@ -160,6 +160,14 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	)?;
 	let mut late_reply = client1.send_tx_slate_direct("wallet2", &late)?;
 	late_reply.ttl_cutoff_height = 0;
+	let no_ttl = api1.init_send_tx(
+		mask1,
+		InitTxArgs {
+			amount,
+			minimum_confirmations: 2,
+			..Default::default()
+		},
+	)?;
 
 	// try again, except try and send off the transaction for completion beyond the expiry
 	// note this will increment the block count as part of the transaction "Posting"
@@ -174,6 +182,20 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 		..Default::default()
 	};
 	let slate_i = api1.init_send_tx(mask1, args)?;
+	{
+		// Simulate a pre-upgrade context
+		wallet_inst!(wallet1, w);
+		let mut context = w.get_private_context(mask1, slate_i.id.as_bytes())?;
+		context.ttl_cutoff_height = None;
+		let mut batch = w.batch(mask1)?;
+		batch.save_private_context(slate_i.id.as_bytes(), &context)?;
+		batch.commit()?;
+	}
+	let legacy_reply = client1.send_tx_slate_direct("wallet2", &slate_i)?;
+	assert!(matches!(
+		api1.tx_lock_outputs(mask1, &legacy_reply),
+		Err(libwallet::Error::Compatibility(message)) if message.contains("original slate")
+	));
 	api1.tx_lock_outputs(mask1, &slate_i)?;
 	slate = slate_i;
 
@@ -181,6 +203,14 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	let tx = txs[0].clone();
 
 	assert_eq!(tx.ttl_cutoff_height, Some(14));
+	{
+		wallet_inst!(wallet1, w);
+		let mut context = w.get_private_context(mask1, slate.id.as_bytes())?;
+		context.ttl_cutoff_height = tx.ttl_cutoff_height;
+		let mut batch = w.batch(mask1)?;
+		batch.save_private_context(slate.id.as_bytes(), &context)?;
+		batch.commit()?;
+	}
 
 	// Mine past the ttl block and try to send
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 2, false);
@@ -192,10 +222,27 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	assert!(late_txs.is_empty());
 	{
 		wallet_inst!(wallet1, w);
-		// The log sweep leaves unlocked contexts alone
 		assert!(w.get_private_context(mask1, late.id.as_bytes()).is_ok());
 	}
-	// The locked send is canceled and its context is gone
+	api1.scan(mask1, None, false)?;
+	{
+		wallet_inst!(wallet1, w);
+		assert!(w.get_private_context(mask1, late.id.as_bytes()).is_err());
+		assert!(w.get_private_context(mask1, slate.id.as_bytes()).is_ok());
+		assert!(w.get_private_context(mask1, no_ttl.id.as_bytes()).is_ok());
+	}
+	let mut expired_reply = late_reply.clone();
+	expired_reply.ttl_cutoff_height = late.ttl_cutoff_height;
+	assert_eq!(
+		api1.finalize_tx(mask1, &expired_reply).unwrap_err(),
+		libwallet::Error::TransactionDoesntExist(expired_reply.id.to_string())
+	);
+	assert!(matches!(
+		api1.finalize_tx(mask1, &late_reply),
+		Err(libwallet::Error::TransactionDoesntExist(_))
+	));
+	let (_, txs) = api1.retrieve_txs(mask1, false, None, Some(slate.id), None)?;
+	assert_eq!(txs[0].tx_type, TxLogEntryType::TxSent);
 	let (_, txs) = api1.retrieve_txs(mask1, true, None, Some(slate.id), None)?;
 	assert_eq!(txs[0].tx_type, TxLogEntryType::TxSentCancelled);
 	{
@@ -211,7 +258,7 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	println!("Send after TTL result is: {:?}", res);
 	assert!(res.is_err());
 
-	// The earlier reply cutoff survives finalization
+	// Reply TTL is checked but not stored in TxSent
 	let initial = api1.init_send_tx(
 		mask1,
 		InitTxArgs {
@@ -228,9 +275,9 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	let final_slate = api1.finalize_tx(mask1, &reply)?;
 	assert_eq!(final_slate.ttl_cutoff_height, cutoff);
 	let (_, txs) = api1.retrieve_txs(mask1, false, None, Some(reply.id), None)?;
-	assert_eq!(txs[0].ttl_cutoff_height, Some(cutoff));
+	assert_eq!(txs[0].ttl_cutoff_height, Some(initial.ttl_cutoff_height));
 
-	// Self send keeps the shorter received cutoff
+	// Self-send keeps the local TTL
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);
 	let self_send = api1.init_send_tx(
 		mask1,
@@ -242,21 +289,25 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 		},
 	)?;
 	api1.tx_lock_outputs(mask1, &self_send)?;
-	let earlier_cutoff = self_send.ttl_cutoff_height - 2;
-	let mut shortened = self_send.clone();
-	shortened.ttl_cutoff_height = earlier_cutoff;
-	let mut self_reply = client1.send_tx_slate_direct("wallet1", &shortened)?;
-	assert_eq!(self_reply.ttl_cutoff_height, earlier_cutoff);
+	let mut without_cutoff = self_send.clone();
+	without_cutoff.ttl_cutoff_height = 0;
+	let mut self_reply = client1.send_tx_slate_direct("wallet1", &without_cutoff)?;
+	assert_eq!(self_reply.ttl_cutoff_height, self_send.ttl_cutoff_height);
+	let (_, self_txs) = api1.retrieve_txs(mask1, false, None, Some(self_send.id), None)?;
+	assert!(self_txs.iter().any(|tx| {
+		tx.tx_type == TxLogEntryType::TxReceived
+			&& tx.ttl_cutoff_height == Some(self_send.ttl_cutoff_height)
+	}));
 	self_reply.ttl_cutoff_height = 0;
 	let self_final = api1.finalize_tx(mask1, &self_reply)?;
-	assert_eq!(self_final.ttl_cutoff_height, earlier_cutoff);
+	assert_eq!(self_final.ttl_cutoff_height, self_send.ttl_cutoff_height);
 	let (_, self_txs) = api1.retrieve_txs(mask1, false, None, Some(self_send.id), None)?;
 	assert_eq!(self_txs.len(), 2);
 	assert!(self_txs
 		.iter()
-		.all(|tx| tx.ttl_cutoff_height == Some(earlier_cutoff)));
+		.all(|tx| tx.ttl_cutoff_height == Some(self_send.ttl_cutoff_height)));
 
-	// The issuer keeps the earlier payer cutoff
+	// Issuer checks but does not store payer TTL
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);
 	let mut invoice = api2.issue_invoice_tx(
 		mask2,
@@ -282,10 +333,137 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	assert_eq!(finalized_invoice.ttl_cutoff_height, payer_cutoff);
 	assert_eq!(finalized_invoice.state, libwallet::SlateState::Invoice3);
 	let (_, txs) = api2.retrieve_txs(mask2, false, None, Some(invoice.id), None)?;
-	assert_eq!(txs[0].ttl_cutoff_height, Some(payer_cutoff));
+	assert_eq!(txs[0].ttl_cutoff_height, None);
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 2, false);
 	let (_, txs) = api2.retrieve_txs(mask2, true, None, Some(invoice.id), None)?;
-	assert_eq!(txs[0].tx_type, TxLogEntryType::TxReceivedCancelled);
+	assert_eq!(txs[0].tx_type, TxLogEntryType::TxReceived);
+	expired_invoice.ttl_cutoff_height = chain.head().unwrap().height;
+	{
+		wallet_inst!(wallet1, w);
+		assert!(w.last_confirmed_height()? < expired_invoice.ttl_cutoff_height);
+	}
+	assert_eq!(
+		api1.process_invoice_tx(
+			mask1,
+			&expired_invoice,
+			InitTxArgs {
+				ttl_blocks: Some(2),
+				minimum_confirmations: 2,
+				..Default::default()
+			},
+		)
+		.unwrap_err(),
+		libwallet::Error::TransactionExpired
+	);
+	let (_, txs) = api1.retrieve_txs(mask1, true, None, Some(payment.id), None)?;
+	assert_eq!(txs[0].tx_type, TxLogEntryType::TxSentCancelled);
+	// Issuer TTL does not auto-cancel payer inputs
+	let mut invoice_without_local_ttl = api2.issue_invoice_tx(
+		mask2,
+		IssueInvoiceTxArgs {
+			amount,
+			..Default::default()
+		},
+	)?;
+	invoice_without_local_ttl.ttl_cutoff_height = chain.head().unwrap().height + 1;
+	let payment_without_local_ttl = api1.process_invoice_tx(
+		mask1,
+		&invoice_without_local_ttl,
+		InitTxArgs {
+			minimum_confirmations: 2,
+			..Default::default()
+		},
+	)?;
+	api1.tx_lock_outputs(mask1, &payment_without_local_ttl)?;
+	let (_, txs) =
+		api1.retrieve_txs(mask1, false, None, Some(payment_without_local_ttl.id), None)?;
+	assert_eq!(txs[0].ttl_cutoff_height, None);
+	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 2, false);
+	let (_, txs) =
+		api1.retrieve_txs(mask1, true, None, Some(payment_without_local_ttl.id), None)?;
+	assert_eq!(txs[0].tx_type, TxLogEntryType::TxSent);
+
+	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);
+	let mut no_ttl_reply = client1.send_tx_slate_direct("wallet2", &no_ttl)?;
+	no_ttl_reply.ttl_cutoff_height = chain.head().unwrap().height + 2;
+	api1.tx_lock_outputs(mask1, &no_ttl_reply)?;
+	assert_eq!(
+		api1.finalize_tx(mask1, &no_ttl_reply)?.ttl_cutoff_height,
+		no_ttl_reply.ttl_cutoff_height
+	);
+	let (_, no_ttl_txs) = api1.retrieve_txs(mask1, false, None, Some(no_ttl.id), None)?;
+	assert_eq!(no_ttl_txs[0].ttl_cutoff_height, None);
+	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);
+	let late_no_ttl = api1.init_send_tx(
+		mask1,
+		InitTxArgs {
+			amount,
+			minimum_confirmations: 2,
+			late_lock: Some(true),
+			..Default::default()
+		},
+	)?;
+	let mut late_no_ttl_reply = client1.send_tx_slate_direct("wallet2", &late_no_ttl)?;
+	late_no_ttl_reply.ttl_cutoff_height = chain.head().unwrap().height + 2;
+	assert_eq!(
+		api1.finalize_tx(mask1, &late_no_ttl_reply)?
+			.ttl_cutoff_height,
+		late_no_ttl_reply.ttl_cutoff_height
+	);
+	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);
+	let _ = api1.retrieve_txs(mask1, true, None, None, None)?;
+	let legacy_late = api1.init_send_tx(
+		mask1,
+		InitTxArgs {
+			amount,
+			minimum_confirmations: 2,
+			late_lock: Some(true),
+			selection_strategy_is_use_all: false,
+			..Default::default()
+		},
+	)?;
+	{
+		wallet_inst!(wallet1, w);
+		let mut context = w.get_private_context(mask1, legacy_late.id.as_bytes())?;
+		context.ttl_cutoff_height = None;
+		let mut batch = w.batch(mask1)?;
+		batch.save_private_context(legacy_late.id.as_bytes(), &context)?;
+		batch.commit()?;
+	}
+	let mut legacy_late_reply = client1.send_tx_slate_direct("wallet2", &legacy_late)?;
+	legacy_late_reply.ttl_cutoff_height = chain.head().unwrap().height + 2;
+	api1.finalize_tx(mask1, &legacy_late_reply)?;
+	let (_, legacy_txs) = api1.retrieve_txs(mask1, false, None, Some(legacy_late.id), None)?;
+	assert_eq!(legacy_txs[0].ttl_cutoff_height, None);
+	let legacy_late_with_ttl = api1.init_send_tx(
+		mask1,
+		InitTxArgs {
+			amount,
+			minimum_confirmations: 2,
+			late_lock: Some(true),
+			ttl_blocks: Some(2),
+			..Default::default()
+		},
+	)?;
+	{
+		wallet_inst!(wallet1, w);
+		let mut context = w.get_private_context(mask1, legacy_late_with_ttl.id.as_bytes())?;
+		context.ttl_cutoff_height = None;
+		let mut batch = w.batch(mask1)?;
+		batch.save_private_context(legacy_late_with_ttl.id.as_bytes(), &context)?;
+		batch.commit()?;
+	}
+	let legacy_reply = client1.send_tx_slate_direct("wallet2", &legacy_late_with_ttl)?;
+	assert!(matches!(
+		api1.finalize_tx(mask1, &legacy_reply),
+		Err(libwallet::Error::Compatibility(message)) if message.contains("legacy late-lock")
+	));
+	{
+		wallet_inst!(wallet1, w);
+		assert!(w
+			.get_private_context(mask1, legacy_late_with_ttl.id.as_bytes())
+			.is_err());
+	}
 
 	// let logging finish
 	stopper.store(false, Ordering::Relaxed);

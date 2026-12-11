@@ -513,11 +513,6 @@ where
 	wallet.store_tx(&slate.id.to_string(), slate.tx_or_err()?)?;
 	let mut batch = wallet.batch(keychain_mask)?;
 	for mut entry in entries {
-		entry.ttl_cutoff_height = entry
-			.ttl_cutoff_height
-			.into_iter()
-			.chain((slate.ttl_cutoff_height != 0).then_some(slate.ttl_cutoff_height))
-			.min();
 		entry.tx_slate_state = Some(state.clone());
 		entry.kernel_excess = kernel_excess;
 		entry.stored_tx = Some(format!("{}.grintx", slate.id));

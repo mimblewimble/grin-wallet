@@ -24,7 +24,8 @@ use crate::internal::{selection, tx, updater};
 use crate::slate_versions::SlateVersion;
 use crate::slatepack::SlatepackAddressIndex;
 use crate::{
-	address, BlockFees, CbData, Error, NodeClient, Slate, SlateState, TxLogEntryType, VersionInfo,
+	address, BlockFees, CbData, Context, Error, NodeClient, Slate, SlateState, TxLogEntryType,
+	VersionInfo,
 };
 use grin_core::core::FeeFields;
 use grin_keychain::Keychain;
@@ -76,9 +77,9 @@ where
 	}
 	if w.has_context(&ret_slate.id)? {
 		let context = w.get_private_context(keychain_mask, ret_slate.id.as_bytes())?;
-		ret_slate.ttl_cutoff_height = context
-			.cutoff_height(ret_slate.ttl_cutoff_height)
-			.unwrap_or(0);
+		ret_slate.ttl_cutoff_height =
+			Context::cutoff_height(context.ttl_cutoff_height, ret_slate.ttl_cutoff_height)
+				.unwrap_or(0);
 	}
 	check_ttl(w, &ret_slate)?;
 	let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
@@ -149,6 +150,7 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
+	const LEGACY_LATE_LOCK_ERROR: &str = "Restart the legacy late-lock send";
 	let mut stored_cutoff: Option<u64> = None;
 	for entry in w.tx_log_iter()? {
 		let entry = entry?;
@@ -159,7 +161,7 @@ where
 			) {
 			stored_cutoff = stored_cutoff
 				.into_iter()
-				.chain(entry.ttl_cutoff_height)
+				.chain(entry.ttl_cutoff_height.filter(|height| *height != 0))
 				.min();
 		}
 		if entry.tx_slate_id == Some(slate.id)
@@ -171,10 +173,28 @@ where
 		}
 	}
 	let mut sl = slate.clone();
-	let mut context = w.get_private_context(keychain_mask, sl.id.as_bytes())?;
+	let mut context = match w.get_private_context(keychain_mask, sl.id.as_bytes()) {
+		Ok(context) => context,
+		Err(err) => {
+			if !w.has_context(&sl.id)? {
+				return Err(Error::TransactionDoesntExist(sl.id.to_string()));
+			}
+			return Err(err);
+		}
+	};
+	if sl.state == SlateState::Standard2 && context.ttl_cutoff_height.is_none() {
+		if let Some(args) = context.late_lock_args.as_ref() {
+			if args.ttl_blocks.is_some() {
+				let mut batch = w.batch(keychain_mask)?;
+				batch.delete_private_context(sl.id.as_bytes())?;
+				batch.commit()?;
+				return Err(Error::Compatibility(LEGACY_LATE_LOCK_ERROR.into()));
+			}
+			context.ttl_cutoff_height = Some(0);
+		}
+	}
 
-	let cutoff = context
-		.cutoff_height(sl.ttl_cutoff_height)
+	let cutoff = Context::cutoff_height(context.ttl_cutoff_height, sl.ttl_cutoff_height)
 		.into_iter()
 		.chain(stored_cutoff)
 		.min();
@@ -208,6 +228,9 @@ where
 			// and insert into original context
 
 			let current_height = w.w2n_client().get_chain_tip()?.0;
+			if sl.ttl_cutoff_height != 0 && current_height >= sl.ttl_cutoff_height {
+				return Err(Error::TransactionExpired);
+			}
 			let mut temp_sl =
 				tx::new_tx_slate(w, context.amount, false, 2, false, args.ttl_blocks)?;
 			let temp_context = selection::build_send_tx(

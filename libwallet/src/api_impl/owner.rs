@@ -19,7 +19,9 @@ use crate::api_impl::owner_updater::StatusMessage;
 use crate::internal::{keys, scan, selection, tx, updater};
 use crate::slate::{PaymentInfo, Slate, SlateState};
 use crate::slatepack::SlatepackAddressIndex;
-use crate::types::{AcctPathMapping, NodeClient, OutputData, OutputStatus, TxLogEntry, WalletInfo};
+use crate::types::{
+	AcctPathMapping, Context, NodeClient, OutputData, OutputStatus, TxLogEntry, WalletInfo,
+};
 use crate::{
 	address,
 	mwixnet::{
@@ -327,34 +329,33 @@ where
 			Ok(_) => Ok(()),
 			Err(_) => {
 				// Collect indexes for transactions.
-				let collect_indexes =
-					|outstanding: bool,
-					 secret_indices: &Vec<SlatepackAddressIndex>|
-					 -> Result<Vec<SlatepackAddressIndex>, Error> {
-						wallet_lock!(wallet_inst, w);
-						let mut indices: Vec<SlatepackAddressIndex> = w
-							.tx_log_iter()?
-							.flatten()
-							.filter(|tx| {
-								let tx_type = if outstanding {
-									!tx.confirmed
-										&& (tx.tx_type == TxLogEntryType::TxReceived
-											|| tx.tx_type == TxLogEntryType::TxSent
-											|| tx.tx_type == TxLogEntryType::TxReverted)
-								} else {
-									tx.confirmed
-										&& tx.tx_type != TxLogEntryType::TxReceivedCancelled
-										&& tx.tx_type != TxLogEntryType::TxSentCancelled
-								};
-								tx_type && tx.parent_key_id == w.parent_key_id()
-							})
-							.filter_map(|t| t.address_index)
-							.filter(|i| !secret_indices.contains(i))
-							.collect();
-						indices.sort_unstable();
-						indices.dedup();
-						Ok(indices)
-					};
+				let collect_indexes = |outstanding: bool,
+				                       secret_indices: &Vec<SlatepackAddressIndex>|
+				 -> Result<Vec<SlatepackAddressIndex>, Error> {
+					wallet_lock!(wallet_inst, w);
+					let mut indices: Vec<SlatepackAddressIndex> = w
+						.tx_log_iter()?
+						.flatten()
+						.filter(|tx| {
+							let tx_type = if outstanding {
+								!tx.confirmed
+									&& (tx.tx_type == TxLogEntryType::TxReceived
+										|| tx.tx_type == TxLogEntryType::TxSent
+										|| tx.tx_type == TxLogEntryType::TxReverted)
+							} else {
+								tx.confirmed
+									&& tx.tx_type != TxLogEntryType::TxReceivedCancelled
+									&& tx.tx_type != TxLogEntryType::TxSentCancelled
+							};
+							tx_type && tx.parent_key_id == w.parent_key_id()
+						})
+						.filter_map(|t| t.address_index)
+						.filter(|i| !secret_indices.contains(i))
+						.collect();
+					indices.sort_unstable();
+					indices.dedup();
+					Ok(indices)
+				};
 				let mut indexes = collect_indexes(true, &secret_indices)?;
 				match try_decrypt_with(&mut indexes) {
 					Ok(_) => Ok(()),
@@ -612,14 +613,12 @@ where
 			.1
 			.iter()
 			.filter(|t| t.tx_type == TxLogEntryType::TxSent)
-			.count()
-			== 1
+			.count() == 1
 		&& txs
 			.1
 			.iter()
 			.filter(|t| t.tx_type == TxLogEntryType::TxReceived)
-			.count()
-			== 1
+			.count() == 1
 	{
 		txs.1.retain(|t| t.tx_type == TxLogEntryType::TxSent);
 	}
@@ -800,8 +799,7 @@ where
 	{
 		let mut batch = w.batch(keychain_mask)?;
 		context.payment_proof_derivation_index = Some(address_index);
-		context.ttl_cutoff_height =
-			(slate.ttl_cutoff_height != 0).then_some(slate.ttl_cutoff_height);
+		context.ttl_cutoff_height = Some(slate.ttl_cutoff_height);
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
@@ -905,7 +903,6 @@ where
 		return Err(Error::SlateState);
 	}
 	let mut ret_slate = slate.clone();
-	check_ttl(w, &ret_slate)?;
 	let parent_key_id = w.parent_key_id_for(args.src_acct_name.as_deref())?;
 	// Don't do this multiple times
 	let tx = updater::retrieve_txs(w, None, Some(ret_slate.id), None, None, false)?;
@@ -927,14 +924,11 @@ where
 
 	let height = w.w2n_client().get_chain_tip()?.0;
 
-	// update ttl if desired
-	if let Some(b) = args.ttl_blocks {
-		let local_cutoff = height.saturating_add(b);
-		ret_slate.ttl_cutoff_height = if ret_slate.ttl_cutoff_height == 0 {
-			local_cutoff
-		} else {
-			ret_slate.ttl_cutoff_height.min(local_cutoff)
-		};
+	let local_cutoff = args.ttl_blocks.map(|blocks| height.saturating_add(blocks));
+	ret_slate.ttl_cutoff_height =
+		Context::cutoff_height(local_cutoff, slate.ttl_cutoff_height).unwrap_or(0);
+	if ret_slate.ttl_cutoff_height != 0 && height >= ret_slate.ttl_cutoff_height {
+		return Err(Error::TransactionExpired);
 	}
 
 	// if this is compact mode, we need to create the transaction now
@@ -990,8 +984,7 @@ where
 	// receive the transaction back
 	{
 		let mut batch = w.batch(keychain_mask)?;
-		context.ttl_cutoff_height =
-			(ret_slate.ttl_cutoff_height != 0).then_some(ret_slate.ttl_cutoff_height);
+		context.ttl_cutoff_height = Some(local_cutoff.unwrap_or(0));
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
@@ -1033,7 +1026,12 @@ where
 	}
 
 	let height = w.w2n_client().get_chain_tip()?.0;
-	selection::lock_tx_context(w, keychain_mask, &sl, height, context, excess_override)
+	if Context::cutoff_height(context.ttl_cutoff_height, sl.ttl_cutoff_height)
+		.is_some_and(|cutoff| height >= cutoff)
+	{
+		return Err(Error::TransactionExpired);
+	}
+	selection::lock_tx_context(w, keychain_mask, &sl, height, &context, excess_override)
 }
 
 /// Finalize slate
@@ -1254,6 +1252,9 @@ where
 
 		wallet_lock!(wallet_inst, w);
 		let mut batch = w.batch(keychain_mask)?;
+		if !info.hash.is_empty() {
+			batch.delete_expired_private_contexts(info.height)?;
+		}
 		batch.save_last_scanned_block(info)?;
 		batch.commit()?;
 	}
@@ -1424,6 +1425,9 @@ where
 
 		wallet_lock!(wallet_inst, w);
 		let mut batch = w.batch(keychain_mask)?;
+		if !info.hash.is_empty() {
+			batch.delete_expired_private_contexts(info.height)?;
+		}
 		batch.save_last_scanned_block(info)?;
 		// init considered complete after first successful update
 		batch.save_init_status(WalletInitStatus::InitComplete)?;
@@ -1446,22 +1450,6 @@ where
 				}
 			}
 		}
-	}
-
-	// Delete private contexts with an expired TTL.
-	{
-		wallet_lock!(wallet_inst, w);
-		let txs = { updater::retrieve_txs(w, None, None, None, Some(&parent_key_id), false)? };
-		let mut batch = w.batch(keychain_mask)?;
-		batch.delete_private_contexts_by_filter(|c, slate_id| {
-			if !txs.iter().any(|tx| tx.tx_slate_id == Some(slate_id)) {
-				if let Some(ttl) = c.ttl_cutoff_height {
-					return tip.0 > ttl;
-				}
-			}
-			false
-		})?;
-		batch.commit()?;
 	}
 
 	Ok(result)
