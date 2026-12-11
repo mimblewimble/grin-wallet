@@ -955,6 +955,38 @@ where
 			.map_err(|e| e.into())
 	}
 
+	/// Delete the private context by filter.
+	pub fn delete_private_contexts_by_filter(
+		&mut self,
+		filter: impl Fn(&Context) -> bool,
+	) -> Result<(), Error> {
+		let protocol_version = self.db.protocol_version();
+		let context_iter = self
+			.db
+			.iter(Some(PRIVATE_TX_CONTEXT_PREFIX), move |key, mut v| {
+				let ctx: Result<Context, _> = ser::deserialize(
+					&mut v,
+					protocol_version,
+					ser::DeserializationMode::default(),
+				);
+				Ok((key.to_vec(), ctx))
+			});
+		let to_delete = context_iter?
+			.flatten()
+			.filter(|(_, ctx)| {
+				if let Ok(ctx) = ctx {
+					return filter(ctx);
+				}
+				false
+			})
+			.map(|(key, _)| key)
+			.collect::<Vec<_>>();
+		for key in to_delete {
+			self.db.delete(Some(PRIVATE_TX_CONTEXT_PREFIX), &key)?;
+		}
+		Ok(())
+	}
+
 	/// Write the wallet data to backend file.
 	pub fn commit(self) -> Result<(), Error> {
 		self.db.commit()?;
