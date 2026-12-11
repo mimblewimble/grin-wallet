@@ -969,15 +969,18 @@ where
 					protocol_version,
 					ser::DeserializationMode::default(),
 				);
-				Ok((key.to_vec(), ctx))
+				Ok((key.to_vec(), ctx.map_err(Error::Deser)))
 			});
 		let to_delete = context_iter?
 			.flatten()
-			.filter(|(_, ctx)| {
-				if let Ok(ctx) = ctx {
-					return filter(ctx);
+			.filter(|(key, ctx)| match ctx {
+				Ok(c) => filter(c),
+				Err(_) => {
+					if let Ok(slate_id) = Uuid::from_slice(key) {
+						warn!("Can not read private tx context with slate id {}", slate_id);
+					}
+					false
 				}
-				false
 			})
 			.map(|(key, _)| key)
 			.collect::<Vec<_>>();

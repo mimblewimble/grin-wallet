@@ -1458,6 +1458,7 @@ where
 			}
 			false
 		})?;
+		batch.commit()?;
 	}
 
 	Ok(result)
