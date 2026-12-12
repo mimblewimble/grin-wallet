@@ -397,20 +397,12 @@ where
 		return Err(Error::TransactionNotCancellable(tx_id_string));
 	}
 	let outputs: Vec<_> = wallet.iter()?.collect();
-	let address = match slate_id {
-		Some(id) if sent == 0 && wallet.has_context(&id)? => {
-			let ctx = wallet.get_private_context(keychain_mask, id.as_bytes())?;
-			Some((ctx.parent_key_id, ctx.payment_proof_derivation_index))
-		}
-		_ => None,
-	};
 	let mut batch = wallet.batch(keychain_mask)?;
-	if let Some((parent, index)) = address {
-		if !entries
-			.iter()
-			.any(|tx| tx.parent_key_id == parent && tx.address_index == index)
-		{
-			batch.save_slatepack_index(&parent, index)?;
+	if let Some(id) = slate_id {
+		if sent == 0 {
+			batch.cancel_received_context(id, &entries)?;
+		} else {
+			batch.delete_private_context(id.as_bytes())?;
 		}
 	}
 	for tx in entries {
@@ -421,9 +413,6 @@ where
 			.cloned()
 			.collect();
 		updater::cancel_tx_batch(&mut batch, tx, associated, &parent)?;
-	}
-	if let Some(id) = slate_id {
-		batch.delete_private_context(id.as_bytes())?;
 	}
 	batch.commit()?;
 	Ok(())

@@ -989,7 +989,35 @@ where
 			.map_err(|e| e.into())
 	}
 
-	pub(crate) fn save_slatepack_index(
+	pub(crate) fn cancel_received_context(
+		&mut self,
+		id: Uuid,
+		entries: &[TxLogEntry],
+	) -> Result<(), Error> {
+		let key = to_key_u64(id.as_bytes(), 0);
+		let ctx = match self
+			.db
+			.get_ser::<Context>(Some(PRIVATE_TX_CONTEXT_PREFIX), &key, None)
+		{
+			Ok(Some(ctx)) => ctx,
+			Ok(None) => return Ok(()),
+			Err(grin_store::Error::SerErr(err)) => {
+				warn!("Keeping unreadable private transaction context {id}: {err}");
+				return Ok(());
+			}
+			Err(err) => return Err(err.into()),
+		};
+		let index = ctx.payment_proof_derivation_index;
+		if !entries
+			.iter()
+			.any(|tx| tx.parent_key_id == ctx.parent_key_id && tx.address_index == index)
+		{
+			self.save_slatepack_index(&ctx.parent_key_id, index)?;
+		}
+		self.delete_private_context(id.as_bytes())
+	}
+
+	fn save_slatepack_index(
 		&mut self,
 		parent: &Identifier,
 		index: Option<SlatepackAddressIndex>,
@@ -1084,6 +1112,30 @@ fn uuid_from_context_key(key: &[u8]) -> Option<Uuid> {
 #[cfg(test)]
 mod test {
 	use super::*;
+	use grin_core::global;
+
+	#[test]
+	fn cancel_keeps_unreadable_context() -> Result<(), Error> {
+		global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
+		let id = Uuid::new_v4();
+		let dir = std::env::temp_dir().join(id.to_string());
+		let path = dir.to_str().unwrap();
+		let store = Store::new(path, None, None, DB_PREFIXES.to_vec(), None, None)?;
+		let key = to_key_u64(id.as_bytes(), 0);
+		let prefix = Some(PRIVATE_TX_CONTEXT_PREFIX);
+		let mut batch = WalletBatch::<ExtKeychain> {
+			db: store.batch()?,
+			keychain: None,
+		};
+		batch.db.put(prefix, &key, &[0])?;
+		batch.cancel_received_context(id, &[])?;
+		batch.delete_expired_private_contexts(1)?;
+		batch.commit()?;
+		assert!(store.exists(prefix, &key)?);
+		drop(store);
+		fs::remove_dir_all(dir)?;
+		Ok(())
+	}
 
 	#[test]
 	fn extract_uuid_from_key() {
