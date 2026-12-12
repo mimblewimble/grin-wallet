@@ -20,6 +20,7 @@ extern crate grin_wallet_util;
 
 use grin_wallet_libwallet as libwallet;
 use impls::test_framework::{self, LocalWalletClient};
+use libwallet::slatepack::SlatepackAddressIndex;
 use libwallet::{InitTxArgs, IssueInvoiceTxArgs, TxLogEntryType};
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -148,12 +149,14 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 
 	assert_eq!(tx.ttl_cutoff_height, Some(12));
 	assert_eq!(tx.tx_type, TxLogEntryType::TxReceivedCancelled);
+	let late_index = SlatepackAddressIndex(71);
 	let late = api1.init_send_tx(
 		mask1,
 		InitTxArgs {
 			amount,
 			minimum_confirmations: 2,
 			late_lock: Some(true),
+			address_index: Some(late_index),
 			ttl_blocks: Some(2),
 			..Default::default()
 		},
@@ -171,7 +174,9 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 
 	// try again, except try and send off the transaction for completion beyond the expiry
 	// note this will increment the block count as part of the transaction "Posting"
+	let send_index = SlatepackAddressIndex(72);
 	let args = InitTxArgs {
+		address_index: Some(send_index),
 		src_acct_name: None,
 		amount,
 		minimum_confirmations: 2,
@@ -248,6 +253,15 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	{
 		wallet_inst!(wallet1, w);
 		assert!(w.get_private_context(mask1, slate.id.as_bytes()).is_err());
+	}
+
+	// Decrypt replies after cleanup
+	for (reply, index) in [(&legacy_reply, send_index), (&late_reply, late_index)] {
+		let address = api1.get_slatepack_address(mask1, index)?;
+		let message = api2.create_slatepack_message(mask2, reply, None, vec![address])?;
+		let decoded =
+			api1.slate_from_slatepack_message(mask1, message, vec![SlatepackAddressIndex(0)])?;
+		assert_eq!(decoded.id, reply.id);
 	}
 
 	// Wallet 2 will need to have updated past the TTL

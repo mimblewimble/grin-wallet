@@ -397,7 +397,17 @@ where
 		return Err(Error::TransactionNotCancellable(tx_id_string));
 	}
 	let outputs: Vec<_> = wallet.iter()?.collect();
+	let address = match slate_id {
+		Some(id) if sent == 0 && wallet.has_context(&id)? => {
+			let ctx = wallet.get_private_context(keychain_mask, id.as_bytes())?;
+			Some((ctx.parent_key_id, ctx.payment_proof_derivation_index))
+		}
+		_ => None,
+	};
 	let mut batch = wallet.batch(keychain_mask)?;
+	if let Some((parent, index)) = address {
+		batch.save_slatepack_index(&parent, index)?;
+	}
 	for tx in entries {
 		let parent = tx.parent_key_id.clone();
 		let associated = outputs

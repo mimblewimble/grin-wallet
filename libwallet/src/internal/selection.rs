@@ -122,6 +122,7 @@ pub fn lock_tx_context<C, K>(
 	current_height: u64,
 	context: &Context,
 	excess_override: Option<pedersen::Commitment>,
+	late_lock: bool,
 ) -> Result<(), Error>
 where
 	C: NodeClient,
@@ -267,6 +268,9 @@ where
 				is_coinbase: false,
 				tx_log_entry: Some(log_id),
 			})?;
+		}
+		if late_lock {
+			batch.save_private_context(slate_id.as_bytes(), context)?;
 		}
 		batch.save_tx_log_entry(t.clone(), &parent_key_id)?;
 		batch.commit()?;

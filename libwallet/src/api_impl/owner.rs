@@ -344,8 +344,8 @@ where
 										|| tx.tx_type == TxLogEntryType::TxReverted)
 							} else {
 								tx.confirmed
-									&& tx.tx_type != TxLogEntryType::TxReceivedCancelled
-									&& tx.tx_type != TxLogEntryType::TxSentCancelled
+									|| tx.tx_type == TxLogEntryType::TxReceivedCancelled
+									|| tx.tx_type == TxLogEntryType::TxSentCancelled
 							};
 							tx_type && tx.parent_key_id == w.parent_key_id()
 						})
@@ -376,18 +376,13 @@ where
 								}
 								let mut indexes: Vec<SlatepackAddressIndex> = {
 									wallet_lock!(wallet_inst, w);
+									let parent = w.parent_key_id();
 									w.private_context_iter()?
 										.flatten()
-										.filter(|c| {
-											let index =
-												if let Some(i) = c.payment_proof_derivation_index {
-													!secret_indices.contains(&i)
-												} else {
-													false
-												};
-											c.parent_key_id == w.parent_key_id() && index
-										})
-										.map(|c| c.payment_proof_derivation_index.unwrap())
+										.filter(|c| c.parent_key_id == parent)
+										.filter_map(|c| c.payment_proof_derivation_index)
+										.chain(w.expired_slatepack_indices()?)
+										.filter(|i| !secret_indices.contains(i))
 										.collect()
 								};
 								indexes.sort_unstable();
@@ -1008,21 +1003,31 @@ where
 	K: Keychain,
 {
 	let context = w.get_private_context(keychain_mask, slate.id.as_bytes())?;
+	lock_outputs(w, keychain_mask, slate, &context, false)
+}
+
+pub(super) fn lock_outputs<C: NodeClient, K: Keychain>(
+	w: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	slate: &Slate,
+	context: &Context,
+	late_lock: bool,
+) -> Result<(), Error> {
 	if slate.state == SlateState::Invoice2 && context.input_ids.is_empty() {
 		return Err(Error::SlateState);
 	}
-	let mut excess_override = None;
+	let mut excess = None;
 
 	let mut sl = slate.clone();
 
 	if sl.tx.is_none() {
 		sl.tx = Some(Slate::empty_transaction());
-		selection::repopulate_tx(w, keychain_mask, &mut sl, &context, true)?;
+		selection::repopulate_tx(w, keychain_mask, &mut sl, context, true)?;
 	}
 
 	if slate.participant_data.len() == 1 {
 		// purely for invoice workflow, payer needs the excess back temporarily for storage
-		excess_override = context.calculated_excess;
+		excess = context.calculated_excess;
 	}
 
 	let height = w.w2n_client().get_chain_tip()?.0;
@@ -1031,7 +1036,7 @@ where
 	{
 		return Err(Error::TransactionExpired);
 	}
-	selection::lock_tx_context(w, keychain_mask, &sl, height, &context, excess_override)
+	selection::lock_tx_context(w, keychain_mask, &sl, height, context, excess, late_lock)
 }
 
 /// Finalize slate

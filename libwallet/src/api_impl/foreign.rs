@@ -16,8 +16,7 @@
 
 use strum::IntoEnumIterator;
 
-use super::owner::tx_lock_outputs;
-use crate::api_impl::owner::{check_ttl, post_tx};
+use crate::api_impl::owner::{check_ttl, lock_outputs, post_tx};
 use crate::api_impl::types::update_tx_slate_state;
 use crate::backend::WalletBackend;
 use crate::internal::{selection, tx, updater};
@@ -186,6 +185,8 @@ where
 		if let Some(args) = context.late_lock_args.as_ref() {
 			if args.ttl_blocks.is_some() {
 				let mut batch = w.batch(keychain_mask)?;
+				let index = context.payment_proof_derivation_index;
+				batch.save_slatepack_index(&context.parent_key_id, index)?;
 				batch.delete_private_context(sl.id.as_bytes())?;
 				batch.commit()?;
 				return Err(Error::Compatibility(LEGACY_LATE_LOCK_ERROR.into()));
@@ -254,15 +255,7 @@ where
 			context.input_ids = temp_context.input_ids;
 			context.output_ids = temp_context.output_ids;
 
-			// Store the updated context
-			{
-				let mut batch = w.batch(keychain_mask)?;
-				batch.save_private_context(sl.id.as_bytes(), &context)?;
-				batch.commit()?;
-			}
-
-			// Now do the actual locking
-			tx_lock_outputs(w, keychain_mask, &sl)?;
+			lock_outputs(w, keychain_mask, &sl, &context, true)?;
 		}
 
 		// Add our contribution to the offset

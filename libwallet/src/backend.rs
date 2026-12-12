@@ -450,6 +450,24 @@ where
 		Ok(SlatepackAddressIndex(index))
 	}
 
+	// Skip the account counter key
+	pub(crate) fn expired_slatepack_indices(
+		&mut self,
+	) -> Result<Vec<SlatepackAddressIndex>, Error> {
+		let parent = self.parent_key_id().to_bytes();
+		let mut indices = Vec::new();
+		for item in self.db.iter(Some(TX_ADDRESS_INDEX_PREFIX), |key, _| {
+			Ok(key
+				.strip_prefix(&parent[..])
+				.and_then(|bytes| bytes.try_into().ok()))
+		})? {
+			if let Some(bytes) = item? {
+				indices.push(SlatepackAddressIndex(u32::from_be_bytes(bytes)));
+			}
+		}
+		Ok(indices)
+	}
+
 	/// Iterator over private tx contexts.
 	pub fn private_context_iter(
 		&self,
@@ -956,6 +974,20 @@ where
 			.map_err(|e| e.into())
 	}
 
+	pub(crate) fn save_slatepack_index(
+		&mut self,
+		parent: &Identifier,
+		index: Option<SlatepackAddressIndex>,
+	) -> Result<(), Error> {
+		if let Some(index) = index {
+			let mut address_key = parent.to_bytes().to_vec();
+			address_key.extend_from_slice(&index.value().to_be_bytes());
+			self.db
+				.put(Some(TX_ADDRESS_INDEX_PREFIX), &address_key, &[])?;
+		}
+		Ok(())
+	}
+
 	/// Delete expired contexts without a tx log
 	pub(crate) fn delete_expired_private_contexts(&mut self, height: u64) -> Result<(), Error> {
 		let version = self.db.protocol_version();
@@ -981,7 +1013,8 @@ where
 						.ttl_cutoff_height
 						.is_some_and(|cutoff| cutoff != 0 && height >= cutoff) =>
 				{
-					expired.insert(id, key);
+					let index = context.payment_proof_derivation_index;
+					expired.insert(id, (key, context.parent_key_id, index));
 				}
 				Err(err) => warn!("Skipping unreadable private transaction context {id}: {err}"),
 				_ => {}
@@ -997,9 +1030,13 @@ where
 			};
 			if let Some(id) = entry.tx_slate_id {
 				expired.remove(&id);
+				if expired.is_empty() {
+					return Ok(());
+				}
 			}
 		}
-		for key in expired.into_values() {
+		for (key, parent, index) in expired.into_values() {
+			self.save_slatepack_index(&parent, index)?;
 			self.db.delete(Some(PRIVATE_TX_CONTEXT_PREFIX), &key)?;
 		}
 		Ok(())
