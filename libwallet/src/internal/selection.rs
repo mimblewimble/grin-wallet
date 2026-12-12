@@ -30,6 +30,7 @@ use grin_keychain::{Identifier, Keychain};
 use grin_tor::ov3::OnionV3Address;
 use grin_util::secp::key::SecretKey;
 use grin_util::secp::pedersen;
+use std::collections::{HashMap, HashSet};
 use std::convert::TryInto;
 
 /// Initialize a transaction on the sender side, returns a corresponding
@@ -144,10 +145,7 @@ where
 			received.push(entry);
 		}
 	}
-	if slate.state == SlateState::Standard2
-		&& slate.ttl_cutoff_height != 0
-		&& context.ttl_cutoff_height.is_none()
-	{
+	if slate.state == SlateState::Standard2 && context.ttl_cutoff_height.is_none() {
 		return Err(Error::Compatibility(
 			"Lock the original slate or restart this legacy send".into(),
 		));
@@ -590,22 +588,28 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	// Skip outputs from unfinished local transactions
-	let mut pending = Vec::new();
+	// Self-sends share a slate ID across accounts
+	let mut slates = HashMap::new();
+	let mut blocked = HashSet::new();
 	if minimum_confirmations == 0 {
 		for entry in wallet.tx_log_iter()? {
 			let entry = entry?;
-			if entry.parent_key_id != *parent_key_id
-				|| matches!(
-					entry.tx_slate_state,
-					Some(crate::SlateState::Standard3 | crate::SlateState::Invoice3)
-				) {
+			let Some(id) = entry.tx_slate_id else {
+				continue;
+			};
+			if entry.tx_type.is_cancelled() {
+				blocked.insert(id);
+			}
+			if entry.parent_key_id != *parent_key_id || entry.confirmed {
 				continue;
 			}
-			if let Some(id) = entry.tx_slate_id {
-				if wallet.has_context(&id)? {
-					pending.push(entry.id);
-				}
+			slates.insert(entry.id, id);
+			if !matches!(
+				entry.tx_slate_state,
+				Some(SlateState::Standard3 | SlateState::Invoice3)
+			) && wallet.has_context(&id)?
+			{
+				blocked.insert(id);
 			}
 		}
 	}
@@ -615,7 +619,10 @@ where
 			output.root_key_id == *parent_key_id
 				&& output.eligible_to_spend(current_height, minimum_confirmations)
 				&& !(output.status == OutputStatus::Unconfirmed
-					&& output.tx_log_entry.is_some_and(|id| pending.contains(&id)))
+					&& output
+						.tx_log_entry
+						.and_then(|id| slates.get(&id))
+						.is_some_and(|id| blocked.contains(id)))
 		})
 		.collect())
 }

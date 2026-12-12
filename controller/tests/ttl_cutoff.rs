@@ -215,11 +215,14 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 		batch.save_private_context(slate_i.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
-	let legacy_reply = client1.send_tx_slate_direct("wallet2", &slate_i)?;
-	assert!(matches!(
-		api1.tx_lock_outputs(mask1, &legacy_reply),
-		Err(libwallet::Error::Compatibility(message)) if message.contains("original slate")
-	));
+	let mut legacy_reply = client1.send_tx_slate_direct("wallet2", &slate_i)?;
+	for cutoff in [legacy_reply.ttl_cutoff_height, 0] {
+		legacy_reply.ttl_cutoff_height = cutoff;
+		assert!(matches!(
+			api1.tx_lock_outputs(mask1, &legacy_reply),
+			Err(libwallet::Error::Compatibility(message)) if message.contains("original slate")
+		));
+	}
 	api1.tx_lock_outputs(mask1, &slate_i)?;
 	slate = slate_i;
 
@@ -286,10 +289,12 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	// Wallet 2 will need to have updated past the TTL
 	let (_, _) = api2.retrieve_txs(mask2, true, None, Some(slate.id), None)?;
 
-	{
+	api2.create_account_path(mask2, "other")?;
+	for (active, dest) in [("other", "default"), ("default", "other")] {
+		api2.set_active_account(mask2, active)?;
 		wallet_inst!(wallet2, w);
 		assert!(matches!(
-			libwallet::api_impl::foreign::receive_tx(w, mask2, &slate, None, false),
+			libwallet::api_impl::foreign::receive_tx(w, mask2, &slate, Some(dest), false),
 			Err(libwallet::Error::TransactionExpired)
 		));
 	}

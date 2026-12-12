@@ -16,7 +16,7 @@
 
 use strum::IntoEnumIterator;
 
-use crate::api_impl::owner::{check_ttl, lock_outputs, post_tx};
+use crate::api_impl::owner::{lock_outputs, post_tx};
 use crate::api_impl::types::update_tx_slate_state;
 use crate::backend::WalletBackend;
 use crate::internal::{selection, tx, updater};
@@ -86,8 +86,15 @@ where
 		ret_slate.ttl_cutoff_height =
 			Context::cutoff_height(local_cutoff, ret_slate.ttl_cutoff_height).unwrap_or(0);
 	}
-	check_ttl(w, &ret_slate)?;
 	let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
+	let height = w.last_confirmed_height_for_parent(&parent_key_id)?;
+	let cutoff = ret_slate.ttl_cutoff_height;
+	if cutoff != 0
+		&& (height >= cutoff
+			|| (parent_key_id != w.parent_key_id() && w.last_confirmed_height()? >= cutoff))
+	{
+		return Err(Error::TransactionExpired);
+	}
 	// Don't do this multiple times
 	for t in &tx {
 		if t.tx_type == TxLogEntryType::TxReceived {
@@ -100,7 +107,6 @@ where
 
 	ret_slate.tx = Some(Slate::empty_transaction());
 
-	let height = w.last_confirmed_height_for_parent(&parent_key_id)?;
 	let keychain = w.keychain(keychain_mask)?;
 
 	let reply_cutoff = ret_slate.ttl_cutoff_height;
