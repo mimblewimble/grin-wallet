@@ -406,7 +406,12 @@ where
 	};
 	let mut batch = wallet.batch(keychain_mask)?;
 	if let Some((parent, index)) = address {
-		batch.save_slatepack_index(&parent, index)?;
+		if !entries
+			.iter()
+			.any(|tx| tx.parent_key_id == parent && tx.address_index == index)
+		{
+			batch.save_slatepack_index(&parent, index)?;
+		}
 	}
 	for tx in entries {
 		let parent = tx.parent_key_id.clone();

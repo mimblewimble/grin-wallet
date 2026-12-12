@@ -201,7 +201,9 @@ where
 		.min();
 	sl.ttl_cutoff_height = cutoff.unwrap_or(0);
 	if let Some(cutoff) = cutoff {
-		if w.w2n_client().get_chain_tip()?.0 >= cutoff {
+		if w.w2n_client().get_chain_tip()?.0 >= cutoff
+			|| w.last_confirmed_height_for_parent(&context.parent_key_id)? >= cutoff
+		{
 			return Err(Error::TransactionExpired);
 		}
 	}

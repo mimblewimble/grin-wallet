@@ -1040,7 +1040,9 @@ where
 	///
 	/// Invoice expiry is checked when paying
 	///
-	/// Only the payer's TTL auto-cancels locked inputs
+	/// New payments use only the payer's TTL for automatic cancellation
+	///
+	/// Payments created before the upgrade may inherit the invoice TTL at lock time
 	///
 	/// Callers should note that no prompting of the user will be done by this function
 	/// it is up to the caller to present the request for payment to the user

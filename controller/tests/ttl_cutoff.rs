@@ -187,6 +187,24 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 		..Default::default()
 	};
 	let slate_i = api1.init_send_tx(mask1, args)?;
+
+	// The node is behind the wallet
+	let set_height = |height| -> Result<(), libwallet::Error> {
+		wallet_inst!(wallet1, w);
+		let parent = w.parent_key_id();
+		let mut batch = w.batch(mask1)?;
+		batch.save_last_confirmed_height(&parent, height)?;
+		batch.commit()
+	};
+	expired_invoice.ttl_cutoff_height = late.ttl_cutoff_height;
+	set_height(late.ttl_cutoff_height)?;
+	let expired = libwallet::Error::TransactionExpired;
+	let pay = api1.process_invoice_tx(mask1, &expired_invoice, InitTxArgs::default());
+	assert_eq!(pay.unwrap_err(), expired);
+	assert_eq!(api1.tx_lock_outputs(mask1, &slate_i).unwrap_err(), expired);
+	assert_eq!(api1.finalize_tx(mask1, &late_reply).unwrap_err(), expired);
+	set_height(chain.head().unwrap().height)?;
+
 	{
 		// Simulate a pre-upgrade context
 		wallet_inst!(wallet1, w);
@@ -267,10 +285,13 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	// Wallet 2 will need to have updated past the TTL
 	let (_, _) = api2.retrieve_txs(mask2, true, None, Some(slate.id), None)?;
 
-	// And when wallet 1 sends, should be rejected
-	let res = client1.send_tx_slate_direct("wallet2", &slate);
-	println!("Send after TTL result is: {:?}", res);
-	assert!(res.is_err());
+	{
+		wallet_inst!(wallet2, w);
+		assert!(matches!(
+			libwallet::api_impl::foreign::receive_tx(w, mask2, &slate, None, false),
+			Err(libwallet::Error::TransactionExpired)
+		));
+	}
 
 	// Reply TTL is checked but not stored in TxSent
 	let initial = api1.init_send_tx(
@@ -388,6 +409,8 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 			..Default::default()
 		},
 	)?;
+	expired_invoice.ttl_cutoff_height = invoice_without_local_ttl.ttl_cutoff_height;
+	let unlocked = api1.process_invoice_tx(mask1, &expired_invoice, InitTxArgs::default())?;
 	api1.tx_lock_outputs(mask1, &payment_without_local_ttl)?;
 	let (_, txs) =
 		api1.retrieve_txs(mask1, false, None, Some(payment_without_local_ttl.id), None)?;
@@ -396,6 +419,19 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	let (_, txs) =
 		api1.retrieve_txs(mask1, true, None, Some(payment_without_local_ttl.id), None)?;
 	assert_eq!(txs[0].tx_type, TxLogEntryType::TxSent);
+	for payment in [&unlocked, &payment_without_local_ttl] {
+		assert_eq!(
+			api1.tx_lock_outputs(mask1, payment),
+			Err(libwallet::Error::TransactionExpired)
+		);
+	}
+	{
+		wallet_inst!(wallet1, w);
+		assert!(w
+			.get_private_context(mask1, unlocked.id.as_bytes())
+			.is_err());
+		w.get_private_context(mask1, payment_without_local_ttl.id.as_bytes())?;
+	}
 
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);
 	let mut no_ttl_reply = client1.send_tx_slate_direct("wallet2", &no_ttl)?;

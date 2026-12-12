@@ -920,11 +920,13 @@ where
 	let height = w.w2n_client().get_chain_tip()?.0;
 
 	let local_cutoff = args.ttl_blocks.map(|blocks| height.saturating_add(blocks));
-	ret_slate.ttl_cutoff_height =
-		Context::cutoff_height(local_cutoff, slate.ttl_cutoff_height).unwrap_or(0);
-	if ret_slate.ttl_cutoff_height != 0 && height >= ret_slate.ttl_cutoff_height {
+	let cutoff = Context::cutoff_height(local_cutoff, slate.ttl_cutoff_height).unwrap_or(0);
+	if cutoff != 0
+		&& (height >= cutoff || w.last_confirmed_height_for_parent(&parent_key_id)? >= cutoff)
+	{
 		return Err(Error::TransactionExpired);
 	}
+	ret_slate.ttl_cutoff_height = cutoff;
 
 	// if this is compact mode, we need to create the transaction now
 	ret_slate.tx = Some(Slate::empty_transaction());
@@ -1031,9 +1033,21 @@ pub(super) fn lock_outputs<C: NodeClient, K: Keychain>(
 	}
 
 	let height = w.w2n_client().get_chain_tip()?.0;
-	if Context::cutoff_height(context.ttl_cutoff_height, sl.ttl_cutoff_height)
-		.is_some_and(|cutoff| height >= cutoff)
+	let cutoff =
+		Context::cutoff_height(context.ttl_cutoff_height, sl.ttl_cutoff_height).unwrap_or(0);
+	if cutoff != 0
+		&& (height >= cutoff
+			|| w.last_confirmed_height_for_parent(&context.parent_key_id)? >= cutoff)
 	{
+		if sl.state == SlateState::Invoice2
+			&& context.calculated_excess.is_some()
+			&& w.tx_log_iter()?
+				.all(|entry| matches!(entry, Ok(tx) if tx.tx_slate_id != Some(sl.id)))
+		{
+			let mut batch = w.batch(keychain_mask)?;
+			batch.delete_private_context(sl.id.as_bytes())?;
+			batch.commit()?;
+		}
 		return Err(Error::TransactionExpired);
 	}
 	selection::lock_tx_context(w, keychain_mask, &sl, height, context, excess, late_lock)
