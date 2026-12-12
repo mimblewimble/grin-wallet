@@ -18,7 +18,8 @@ use crate::keychain::Keychain;
 use crate::libwallet::api_impl::foreign;
 use crate::libwallet::api_impl::types::update_tx_slate_state;
 use crate::libwallet::{
-	BlockFees, CbData, Error, NodeClient, NodeVersionInfo, Slate, VersionInfo, WalletLCProvider,
+	BlockFees, CbData, Error, NodeClient, NodeVersionInfo, Slate, StatelessReceiveConfig,
+	VersionInfo, WalletLCProvider,
 };
 use crate::try_slatepack_sync_workflow;
 use crate::util::secp::key::SecretKey;
@@ -72,6 +73,8 @@ where
 	middleware: Option<ForeignCheckMiddleware>,
 	/// Stored keychain mask (in case the stored wallet seed is tokenized)
 	keychain_mask: Option<SecretKey>,
+	/// Stateless receive settings explicitly selected by the caller.
+	stateless_receive: Option<StatelessReceiveConfig>,
 }
 
 impl<'a, L, C, K> Foreign<'a, L, C, K>
@@ -182,7 +185,16 @@ where
 			doctest_mode,
 			middleware,
 			keychain_mask,
+			stateless_receive: None,
 		}
+	}
+
+	/// Choose how [`receive_tx`](struct.Foreign.html#method.receive_tx)
+	/// answers standard send requests. `None` (the default) uses the
+	/// stateful receive path. The dedicated listener passes its validated
+	/// settings explicitly, as can callers embedding the wallet.
+	pub fn set_stateless_receive(&mut self, config: Option<StatelessReceiveConfig>) {
+		self.stateless_receive = config;
 	}
 
 	/// Return the version capabilities of the running ForeignApi Node
@@ -314,6 +326,9 @@ where
 	/// # Remarks
 	///
 	/// * This method will store a partially completed transaction in the wallet's transaction log.
+	/// * When enabled with [`set_stateless_receive`](struct.Foreign.html#method.set_stateless_receive),
+	///   the output is created from a random key range. The wallet adds the output and transaction
+	///   log entry when its scan finds it on chain.
 	///
 	/// # Example
 	/// Set up as in [new](struct.Foreign.html#method.new) method above.
@@ -352,13 +367,24 @@ where
 			)?;
 		}
 		let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
-		let ret_slate = foreign::receive_tx(
-			w,
-			self.keychain_mask.as_ref(),
-			slate,
-			dest_acct_name,
-			self.doctest_mode,
-		)?;
+		let stateless = self.stateless_receive.unwrap_or_default();
+		let ret_slate = match stateless.enabled {
+			false => foreign::receive_tx(
+				w,
+				self.keychain_mask.as_ref(),
+				slate,
+				dest_acct_name,
+				self.doctest_mode,
+			)?,
+			true => foreign::receive_tx_stateless(
+				w,
+				self.keychain_mask.as_ref(),
+				slate,
+				dest_acct_name,
+				stateless.min_amount,
+				self.doctest_mode,
+			)?,
+		};
 		drop(w_lock);
 		match r_addr {
 			Some(a) => {
@@ -372,6 +398,11 @@ where
 				let res = try_slatepack_sync_workflow(&ret_slate, &a, &tc, true);
 				match res {
 					Ok(s) => {
+						if stateless.enabled {
+							// nothing was stored for this slate, so there is no
+							// slate state to update
+							return Ok(s);
+						}
 						let mut w_lock = self.wallet_inst.lock();
 						let w = w_lock.lc_provider()?.wallet_inst()?;
 						match update_tx_slate_state(
