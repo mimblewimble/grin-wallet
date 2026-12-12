@@ -248,7 +248,7 @@ pub enum Error {
 	#[error("Can't downgrade slate: {0}")]
 	SlateInvalidDowngrade(String),
 
-	/// Compatibility error between incoming slate versions and what's expected
+	/// Incompatible slate or stored transaction state
 	#[error("Compatibility Error: {0}")]
 	Compatibility(String),
 

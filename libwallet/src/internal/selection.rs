@@ -15,7 +15,7 @@
 //! Selection of inputs for building transactions
 
 use crate::error::Error;
-use crate::slate::Slate;
+use crate::slate::{Slate, SlateState};
 use crate::types::*;
 use crate::{address, WalletBackend};
 use grin_core::core::amount_to_hr_string;
@@ -30,6 +30,7 @@ use grin_keychain::{Identifier, Keychain};
 use grin_tor::ov3::OnionV3Address;
 use grin_util::secp::key::SecretKey;
 use grin_util::secp::pedersen;
+use std::collections::{HashMap, HashSet};
 use std::convert::TryInto;
 
 /// Initialize a transaction on the sender side, returns a corresponding
@@ -122,6 +123,7 @@ pub fn lock_tx_context<C, K>(
 	current_height: u64,
 	context: &Context,
 	excess_override: Option<pedersen::Commitment>,
+	late_lock: bool,
 ) -> Result<(), Error>
 where
 	C: NodeClient,
@@ -133,20 +135,20 @@ where
 		if entry.tx_slate_id != Some(slate.id) {
 			continue;
 		}
-		if entry.parent_key_id == context.parent_key_id {
-			match entry.tx_type {
-				TxLogEntryType::TxSent => {
-					return Err(Error::TransactionAlreadyReceived(slate.id.to_string()))
-				}
-				TxLogEntryType::TxSentCancelled => {
-					return Err(Error::TransactionWasCancelled(slate.id.to_string()))
-				}
-				_ => {}
-			}
+		if entry.tx_type.is_cancelled() {
+			return Err(Error::TransactionWasCancelled(slate.id.to_string()));
+		}
+		if entry.parent_key_id == context.parent_key_id && entry.tx_type == TxLogEntryType::TxSent {
+			return Err(Error::TransactionAlreadyReceived(slate.id.to_string()));
 		}
 		if entry.tx_type == TxLogEntryType::TxReceived {
 			received.push(entry);
 		}
+	}
+	if slate.state == SlateState::Standard2 && context.ttl_cutoff_height.is_none() {
+		return Err(Error::Compatibility(
+			"Lock the original slate or restart this legacy send".into(),
+		));
 	}
 	let received_outputs: Vec<_> = wallet
 		.iter()?
@@ -185,10 +187,7 @@ where
 		let filename = format!("{}.grintx", slate_id);
 		t.stored_tx = Some(filename);
 		t.fee = context.fee;
-		t.ttl_cutoff_height = match slate.ttl_cutoff_height {
-			0 => None,
-			n => Some(n),
-		};
+		t.ttl_cutoff_height = context.auto_cancel_height(slate, None);
 
 		if let Ok(e) = slate.calc_excess(keychain.secp()) {
 			t.kernel_excess = Some(e)
@@ -253,6 +252,9 @@ where
 				tx_log_entry: Some(log_id),
 			})?;
 		}
+		if late_lock {
+			batch.save_private_context(slate_id.as_bytes(), context)?;
+		}
 		batch.save_tx_log_entry(t.clone(), &parent_key_id)?;
 		batch.commit()?;
 		t
@@ -274,7 +276,7 @@ pub fn build_recipient_output<C, K>(
 	current_height: u64,
 	parent_key_id: Identifier,
 	use_test_rng: bool,
-	is_initiator: bool,
+	log_cutoff: Option<u64>,
 ) -> Result<(Identifier, Context, TxLogEntry), Error>
 where
 	C: NodeClient,
@@ -295,6 +297,7 @@ where
 	)?;
 
 	// Add blinding sum to our context
+	let is_initiator = slate.state == SlateState::Invoice1;
 	let mut context = Context::new(keychain.secp(), &parent_key_id, use_test_rng, is_initiator);
 
 	context.add_output(&key_id, &None, amount);
@@ -308,10 +311,7 @@ where
 	t.tx_slate_state = Some(slate.state.clone());
 	t.amount_credited = amount;
 	t.num_outputs = 1;
-	t.ttl_cutoff_height = match slate.ttl_cutoff_height {
-		0 => None,
-		n => Some(n),
-	};
+	t.ttl_cutoff_height = log_cutoff;
 	// when invoicing, this will be invalid
 	if let Ok(e) = slate.calc_excess(keychain.secp()) {
 		t.kernel_excess = Some(e)
@@ -586,22 +586,28 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	// Skip outputs from unfinished local transactions
-	let mut pending = Vec::new();
+	// Self-sends share a slate ID across accounts
+	let mut slates = HashMap::new();
+	let mut blocked = HashSet::new();
 	if minimum_confirmations == 0 {
 		for entry in wallet.tx_log_iter()? {
 			let entry = entry?;
-			if entry.parent_key_id != *parent_key_id
-				|| matches!(
-					entry.tx_slate_state,
-					Some(crate::SlateState::Standard3 | crate::SlateState::Invoice3)
-				) {
+			let Some(id) = entry.tx_slate_id else {
+				continue;
+			};
+			if entry.tx_type.is_cancelled() {
+				blocked.insert(id);
+			}
+			if entry.parent_key_id != *parent_key_id || entry.confirmed {
 				continue;
 			}
-			if let Some(id) = entry.tx_slate_id {
-				if wallet.has_context(&id)? {
-					pending.push(entry.id);
-				}
+			slates.insert(entry.id, id);
+			if !matches!(
+				entry.tx_slate_state,
+				Some(SlateState::Standard3 | SlateState::Invoice3)
+			) && wallet.has_context(&id)?
+			{
+				blocked.insert(id);
 			}
 		}
 	}
@@ -611,7 +617,10 @@ where
 			output.root_key_id == *parent_key_id
 				&& output.eligible_to_spend(current_height, minimum_confirmations)
 				&& !(output.status == OutputStatus::Unconfirmed
-					&& output.tx_log_entry.is_some_and(|id| pending.contains(&id)))
+					&& output
+						.tx_log_entry
+						.and_then(|id| slates.get(&id))
+						.is_some_and(|id| blocked.contains(id)))
 		})
 		.collect())
 }
