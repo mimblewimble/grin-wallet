@@ -22,14 +22,12 @@ use crate::util::logger::LoggingConfig;
 use crate::util::{Mutex, RwLock};
 
 use lazy_static::lazy_static;
-use rand::distributions::{Alphanumeric, Distribution};
 use rand::{thread_rng, Rng};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::prelude::*;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -254,30 +252,6 @@ pub fn config_file_exists(path: &str) -> bool {
 	path.exists()
 }
 
-/// Create file with api secret
-pub fn init_api_secret(api_secret_path: &PathBuf) -> Result<(), ConfigError> {
-	let mut api_secret_file = File::create(api_secret_path)?;
-	let api_secret: String = Alphanumeric
-		.sample_iter(&mut thread_rng())
-		.take(20)
-		.collect();
-	api_secret_file.write_all(api_secret.as_bytes())?;
-	Ok(())
-}
-
-/// Check if file contains a secret and nothing else
-pub fn check_api_secret(api_secret_path: &PathBuf) -> Result<(), ConfigError> {
-	let api_secret_file = File::open(api_secret_path)?;
-	let buf_reader = BufReader::new(api_secret_file);
-	let mut lines_iter = buf_reader.lines();
-	let first_line = lines_iter.next();
-	if first_line.is_none() || first_line.unwrap().is_err() {
-		fs::remove_file(api_secret_path)?;
-		init_api_secret(api_secret_path)?;
-	}
-	Ok(())
-}
-
 /// Check that the api secret file exists and is valid
 fn check_api_secret_file(
 	chain_type: &global::ChainTypes,
@@ -291,10 +265,12 @@ fn check_api_secret_file(
 	let mut api_secret_path = grin_path;
 	api_secret_path.push(file_name);
 	if !api_secret_path.exists() {
-		init_api_secret(&api_secret_path)
+		grin_config::config::init_api_secret(&api_secret_path)?;
 	} else {
-		check_api_secret(&api_secret_path)
+		grin_config::config::check_api_secret(&api_secret_path)?;
 	}
+	grin_util::file::set_owner_permissions(&api_secret_path)?;
+	Ok(())
 }
 
 /// Initial wallet setup does the following

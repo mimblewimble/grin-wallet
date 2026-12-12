@@ -37,5 +37,6 @@ grin_chain = { workspace = true }
 grin_util = { workspace = true }
 grin_api = { workspace = true }
 grin_tor = { workspace = true }
+grin_config = { workspace = true }
 
 #####
