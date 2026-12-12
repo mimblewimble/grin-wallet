@@ -74,21 +74,26 @@ where
 	if ret_slate.state != SlateState::Standard1 {
 		return Err(Error::SlateState);
 	}
+	let tx = updater::retrieve_txs(w, None, Some(ret_slate.id), None, None, false)?;
+	let mut log_cutoff = ret_slate.ttl_cutoff_height;
 	if w.has_context(&ret_slate.id)? {
 		let context = w.get_private_context(keychain_mask, ret_slate.id.as_bytes())?;
+		let sent = tx.iter().find(|t| {
+			t.tx_type == TxLogEntryType::TxSent && t.parent_key_id == context.parent_key_id
+		});
+		let local_cutoff = context.auto_cancel_height(&ret_slate, sent);
+		log_cutoff = local_cutoff.unwrap_or(0);
 		ret_slate.ttl_cutoff_height =
-			Context::cutoff_height(context.ttl_cutoff_height, ret_slate.ttl_cutoff_height)
-				.unwrap_or(0);
+			Context::cutoff_height(local_cutoff, ret_slate.ttl_cutoff_height).unwrap_or(0);
 	}
 	check_ttl(w, &ret_slate)?;
 	let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
 	// Don't do this multiple times
-	let tx = updater::retrieve_txs(w, None, Some(ret_slate.id), None, None, false)?;
 	for t in &tx {
 		if t.tx_type == TxLogEntryType::TxReceived {
 			return Err(Error::TransactionAlreadyReceived(ret_slate.id.to_string()));
 		}
-		if t.tx_type == TxLogEntryType::TxReceivedCancelled {
+		if t.tx_type.is_cancelled() {
 			return Err(Error::TransactionWasCancelled(ret_slate.id.to_string()));
 		}
 	}
@@ -98,6 +103,8 @@ where
 	let height = w.last_confirmed_height_for_parent(&parent_key_id)?;
 	let keychain = w.keychain(keychain_mask)?;
 
+	let reply_cutoff = ret_slate.ttl_cutoff_height;
+	ret_slate.ttl_cutoff_height = log_cutoff;
 	let context = tx::add_output_to_slate(
 		w,
 		keychain_mask,
@@ -107,6 +114,7 @@ where
 		false,
 		use_test_rng,
 	)?;
+	ret_slate.ttl_cutoff_height = reply_cutoff;
 
 	// Add our contribution to the offset
 	ret_slate.adjust_offset(&keychain, &context)?;
@@ -163,11 +171,7 @@ where
 				.chain(entry.ttl_cutoff_height.filter(|height| *height != 0))
 				.min();
 		}
-		if entry.tx_slate_id == Some(slate.id)
-			&& matches!(
-				entry.tx_type,
-				TxLogEntryType::TxSentCancelled | TxLogEntryType::TxReceivedCancelled
-			) {
+		if entry.tx_slate_id == Some(slate.id) && entry.tx_type.is_cancelled() {
 			return Err(Error::TransactionWasCancelled(slate.id.to_string()));
 		}
 	}
@@ -184,11 +188,7 @@ where
 	if sl.state == SlateState::Standard2 && context.ttl_cutoff_height.is_none() {
 		if let Some(args) = context.late_lock_args.as_ref() {
 			if args.ttl_blocks.is_some() {
-				let mut batch = w.batch(keychain_mask)?;
-				let index = context.payment_proof_derivation_index;
-				batch.save_slatepack_index(&context.parent_key_id, index)?;
-				batch.delete_private_context(sl.id.as_bytes())?;
-				batch.commit()?;
+				w.delete_unlogged_context(sl.id, &context)?;
 				return Err(Error::Compatibility(LEGACY_LATE_LOCK_ERROR.into()));
 			}
 			context.ttl_cutoff_height = Some(0);

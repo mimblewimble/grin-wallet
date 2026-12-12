@@ -18,6 +18,7 @@ extern crate grin_wallet_controller as wallet;
 extern crate grin_wallet_impls as impls;
 extern crate grin_wallet_util;
 
+use grin_core::consensus::REWARD;
 use grin_wallet_libwallet as libwallet;
 use impls::test_framework::{self, LocalWalletClient};
 use libwallet::slatepack::SlatepackAddressIndex;
@@ -314,33 +315,75 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 
 	// Self-send keeps the local TTL
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);
-	let self_send = api1.init_send_tx(
-		mask1,
-		InitTxArgs {
-			amount,
-			minimum_confirmations: 2,
-			ttl_blocks: Some(5),
-			..Default::default()
-		},
-	)?;
-	api1.tx_lock_outputs(mask1, &self_send)?;
-	let mut without_cutoff = self_send.clone();
-	without_cutoff.ttl_cutoff_height = 0;
-	let mut self_reply = client1.send_tx_slate_direct("wallet1", &without_cutoff)?;
-	assert_eq!(self_reply.ttl_cutoff_height, self_send.ttl_cutoff_height);
-	let (_, self_txs) = api1.retrieve_txs(mask1, false, None, Some(self_send.id), None)?;
-	assert!(self_txs.iter().any(|tx| {
-		tx.tx_type == TxLogEntryType::TxReceived
-			&& tx.ttl_cutoff_height == Some(self_send.ttl_cutoff_height)
-	}));
-	self_reply.ttl_cutoff_height = 0;
-	let self_final = api1.finalize_tx(mask1, &self_reply)?;
-	assert_eq!(self_final.ttl_cutoff_height, self_send.ttl_cutoff_height);
-	let (_, self_txs) = api1.retrieve_txs(mask1, false, None, Some(self_send.id), None)?;
-	assert_eq!(self_txs.len(), 2);
-	assert!(self_txs
-		.iter()
-		.all(|tx| tx.ttl_cutoff_height == Some(self_send.ttl_cutoff_height)));
+	for (ttl_blocks, legacy, late_lock) in [
+		(Some(5), false, false),
+		(None, false, false),
+		(Some(5), false, true),
+		(None, false, true),
+		(Some(5), true, false),
+		(None, true, false),
+		(None, true, true),
+		(Some(5), true, true),
+	] {
+		let (_, before) = api1.retrieve_summary_info(mask1, true, 1)?;
+		let mut send = api1.init_send_tx(
+			mask1,
+			InitTxArgs {
+				amount,
+				minimum_confirmations: 2,
+				selection_strategy_is_use_all: false,
+				ttl_blocks,
+				late_lock: late_lock.then_some(true),
+				..Default::default()
+			},
+		)?;
+		let own = send.ttl_cutoff_height;
+		let earlier = chain.head().unwrap().height + 1;
+		if legacy {
+			wallet_inst!(wallet1, w);
+			let mut context = w.get_private_context(mask1, send.id.as_bytes())?;
+			context.ttl_cutoff_height = None;
+			let mut batch = w.batch(mask1)?;
+			batch.save_private_context(send.id.as_bytes(), &context)?;
+			batch.commit()?;
+		}
+		if own == 0 && (!legacy || late_lock) {
+			send.ttl_cutoff_height = earlier;
+		}
+		if !late_lock {
+			api1.tx_lock_outputs(mask1, &send)?;
+		}
+		send.ttl_cutoff_height = earlier;
+		let mut reply = client1.send_tx_slate_direct("wallet1", &send)?;
+		assert_eq!(reply.ttl_cutoff_height, earlier);
+		reply.ttl_cutoff_height = 0;
+		if legacy && late_lock && ttl_blocks.is_some() {
+			assert!(matches!(
+				api1.finalize_tx(mask1, &reply),
+				Err(libwallet::Error::Compatibility(_))
+			));
+			wallet_inst!(wallet1, w);
+			w.get_private_context(mask1, send.id.as_bytes())?;
+			continue;
+		}
+		let finalized = api1.finalize_tx(mask1, &reply)?;
+		assert_eq!(finalized.ttl_cutoff_height, own);
+		test_framework::award_blocks_to_wallet(&chain, wallet2.clone(), mask2, 1, false)?;
+		let (_, txs) = api1.retrieve_txs(mask1, true, None, Some(send.id), None)?;
+		assert_eq!(txs.len(), 2);
+		assert!(txs.iter().all(|tx| {
+			matches!(
+				tx.tx_type,
+				TxLogEntryType::TxSent | TxLogEntryType::TxReceived
+			) && tx.ttl_cutoff_height == (own != 0).then_some(own)
+		}));
+		api1.post_tx(mask1, &finalized, false)?;
+		let (_, txs) = api1.retrieve_txs(mask1, true, None, Some(send.id), None)?;
+		assert_eq!(txs.len(), 2);
+		assert!(txs.iter().all(|tx| tx.confirmed));
+		let (_, after) = api1.retrieve_summary_info(mask1, false, 1)?;
+		assert_eq!(after.total, before.total + REWARD);
+	}
 
 	// Issuer checks but does not store payer TTL
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);

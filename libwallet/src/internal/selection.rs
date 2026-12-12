@@ -134,16 +134,11 @@ where
 		if entry.tx_slate_id != Some(slate.id) {
 			continue;
 		}
-		if entry.parent_key_id == context.parent_key_id {
-			match entry.tx_type {
-				TxLogEntryType::TxSent => {
-					return Err(Error::TransactionAlreadyReceived(slate.id.to_string()))
-				}
-				TxLogEntryType::TxSentCancelled => {
-					return Err(Error::TransactionWasCancelled(slate.id.to_string()))
-				}
-				_ => {}
-			}
+		if entry.tx_type.is_cancelled() {
+			return Err(Error::TransactionWasCancelled(slate.id.to_string()));
+		}
+		if entry.parent_key_id == context.parent_key_id && entry.tx_type == TxLogEntryType::TxSent {
+			return Err(Error::TransactionAlreadyReceived(slate.id.to_string()));
 		}
 		if entry.tx_type == TxLogEntryType::TxReceived {
 			received.push(entry);
@@ -194,17 +189,7 @@ where
 		let filename = format!("{}.grintx", slate_id);
 		t.stored_tx = Some(filename);
 		t.fee = context.fee;
-		// Only our cutoff may auto-cancel a send
-		t.ttl_cutoff_height = context
-			.ttl_cutoff_height
-			.filter(|height| *height != 0)
-			.or_else(|| {
-				((slate.state == SlateState::Standard1
-					|| (slate.state == SlateState::Invoice2
-						&& context.ttl_cutoff_height.is_none()))
-					&& slate.ttl_cutoff_height != 0)
-					.then_some(slate.ttl_cutoff_height)
-			});
+		t.ttl_cutoff_height = context.auto_cancel_height(slate, None);
 
 		if let Ok(e) = slate.calc_excess(keychain.secp()) {
 			t.kernel_excess = Some(e)

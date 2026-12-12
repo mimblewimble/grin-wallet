@@ -19,7 +19,7 @@ use crate::config::{TorWalletConfig, WalletConfig};
 use crate::error::Error;
 use crate::slate_versions::ser as dalek_ser;
 use crate::slatepack::SlatepackAddressIndex;
-use crate::{InitTxArgs, SlateState, WalletBackend};
+use crate::{InitTxArgs, Slate, SlateState, WalletBackend};
 use chrono::prelude::*;
 use ed25519_dalek::Signature as DalekSignature;
 use ed25519_dalek::VerifyingKey as DalekPublicKey;
@@ -410,6 +410,31 @@ impl Context {
 			.min()
 	}
 
+	pub(crate) fn auto_cancel_height(
+		&self,
+		slate: &Slate,
+		sent: Option<&TxLogEntry>,
+	) -> Option<u64> {
+		// Only legacy contexts need a fallback
+		let height = match (self.ttl_cutoff_height, sent) {
+			(Some(height), _) => height,
+			(None, Some(tx)) => tx.ttl_cutoff_height?,
+			(None, None)
+				if self
+					.late_lock_args
+					.as_ref()
+					.is_some_and(|args| args.ttl_blocks.is_none()) =>
+			{
+				return None
+			}
+			(None, None) if matches!(slate.state, SlateState::Standard1 | SlateState::Invoice2) => {
+				slate.ttl_cutoff_height
+			}
+			_ => return None,
+		};
+		(height != 0).then_some(height)
+	}
+
 	/// Create a new context with defaults
 	pub fn new(
 		secp: &Secp256k1,
@@ -618,6 +643,12 @@ pub enum TxLogEntryType {
 	TxSentCancelled,
 	/// Received transaction that was reverted on-chain
 	TxReverted,
+}
+
+impl TxLogEntryType {
+	pub(crate) fn is_cancelled(&self) -> bool {
+		matches!(self, Self::TxSentCancelled | Self::TxReceivedCancelled)
+	}
 }
 
 impl fmt::Display for TxLogEntryType {

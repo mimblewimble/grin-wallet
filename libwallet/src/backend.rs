@@ -545,6 +545,19 @@ where
 		Ok(())
 	}
 
+	pub(crate) fn delete_unlogged_context(
+		&mut self,
+		id: Uuid,
+		context: &Context,
+	) -> Result<(), Error> {
+		let mut batch = self.batch_no_mask()?;
+		let key = to_key_u64(id.as_bytes(), 0);
+		let index = context.payment_proof_derivation_index;
+		let candidate = (key, context.parent_key_id.clone(), index);
+		batch.delete_unlogged_contexts(HashMap::from([(id, candidate)]))?;
+		batch.commit()
+	}
+
 	pub(crate) fn has_context(&self, slate_id: &Uuid) -> Result<bool, Error> {
 		self.db
 			.exists(
@@ -755,6 +768,8 @@ where
 		Ok(status)
 	}
 }
+
+type ContextCleanup = HashMap<Uuid, (Vec<u8>, Identifier, Option<SlatepackAddressIndex>)>;
 
 /// An atomic batch in which all changes can be committed all at once or
 /// discarded on error.
@@ -1020,22 +1035,27 @@ where
 				_ => {}
 			}
 		}
-		if expired.is_empty() {
+		self.delete_unlogged_contexts(expired)
+	}
+
+	// Unfinished self-sends need their context until cancellation
+	fn delete_unlogged_contexts(&mut self, mut candidates: ContextCleanup) -> Result<(), Error> {
+		if candidates.is_empty() {
 			return Ok(());
 		}
 		for entry in self.tx_log_iter()? {
 			let Ok(entry) = entry else {
-				warn!("Skipping expired context cleanup: unreadable transaction log entry");
+				warn!("Skipping context cleanup: unreadable transaction log entry");
 				return Ok(());
 			};
 			if let Some(id) = entry.tx_slate_id {
-				expired.remove(&id);
-				if expired.is_empty() {
+				candidates.remove(&id);
+				if candidates.is_empty() {
 					return Ok(());
 				}
 			}
 		}
-		for (key, parent, index) in expired.into_values() {
+		for (key, parent, index) in candidates.into_values() {
 			self.save_slatepack_index(&parent, index)?;
 			self.db.delete(Some(PRIVATE_TX_CONTEXT_PREFIX), &key)?;
 		}

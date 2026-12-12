@@ -343,9 +343,7 @@ where
 										|| tx.tx_type == TxLogEntryType::TxSent
 										|| tx.tx_type == TxLogEntryType::TxReverted)
 							} else {
-								tx.confirmed
-									|| tx.tx_type == TxLogEntryType::TxReceivedCancelled
-									|| tx.tx_type == TxLogEntryType::TxSentCancelled
+								tx.confirmed || tx.tx_type.is_cancelled()
 							};
 							tx_type && tx.parent_key_id == w.parent_key_id()
 						})
@@ -905,7 +903,7 @@ where
 		if t.tx_type == TxLogEntryType::TxSent {
 			return Err(Error::TransactionAlreadyReceived(ret_slate.id.to_string()));
 		}
-		if t.tx_type == TxLogEntryType::TxSentCancelled {
+		if t.tx_type.is_cancelled() {
 			return Err(Error::TransactionWasCancelled(ret_slate.id.to_string()));
 		}
 	}
@@ -1039,14 +1037,8 @@ pub(super) fn lock_outputs<C: NodeClient, K: Keychain>(
 		&& (height >= cutoff
 			|| w.last_confirmed_height_for_parent(&context.parent_key_id)? >= cutoff)
 	{
-		if sl.state == SlateState::Invoice2
-			&& context.calculated_excess.is_some()
-			&& w.tx_log_iter()?
-				.all(|entry| matches!(entry, Ok(tx) if tx.tx_slate_id != Some(sl.id)))
-		{
-			let mut batch = w.batch(keychain_mask)?;
-			batch.delete_private_context(sl.id.as_bytes())?;
-			batch.commit()?;
+		if sl.state == SlateState::Invoice2 && context.calculated_excess.is_some() {
+			w.delete_unlogged_context(sl.id, context)?;
 		}
 		return Err(Error::TransactionExpired);
 	}
