@@ -276,7 +276,7 @@ pub fn build_recipient_output<C, K>(
 	current_height: u64,
 	parent_key_id: Identifier,
 	use_test_rng: bool,
-	is_initiator: bool,
+	log_cutoff: Option<u64>,
 ) -> Result<(Identifier, Context, TxLogEntry), Error>
 where
 	C: NodeClient,
@@ -297,6 +297,7 @@ where
 	)?;
 
 	// Add blinding sum to our context
+	let is_initiator = slate.state == SlateState::Invoice1;
 	let mut context = Context::new(keychain.secp(), &parent_key_id, use_test_rng, is_initiator);
 
 	context.add_output(&key_id, &None, amount);
@@ -310,10 +311,7 @@ where
 	t.tx_slate_state = Some(slate.state.clone());
 	t.amount_credited = amount;
 	t.num_outputs = 1;
-	t.ttl_cutoff_height = match slate.ttl_cutoff_height {
-		0 => None,
-		n => Some(n),
-	};
+	t.ttl_cutoff_height = log_cutoff;
 	// when invoicing, this will be invalid
 	if let Ok(e) = slate.calc_excess(keychain.secp()) {
 		t.kernel_excess = Some(e)

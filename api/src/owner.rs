@@ -1191,15 +1191,12 @@ where
 	/// # Arguments
 	/// * `keychain_mask` - Wallet secret mask to XOR against the stored wallet seed before using, if
 	///   being used.
-	/// * `slate` - The transaction [`Slate`](../grin_wallet_libwallet/slate/struct.Slate.html). All
-	/// * `participant_id` - The participant id, generally 0 for the party putting in funds, 1 for the
-	///   party receiving.
-	///   elements in the `input` vector of the `tx` field that are found in the wallet's currently
-	///   active account will be set to status `Locked`
+	/// * `slate` - The transaction [`Slate`](../grin_wallet_libwallet/slate/struct.Slate.html) to lock
 	///
 	/// # Returns
 	/// * Ok(()) if successful
-	/// * or [`libwallet::Error`](../grin_wallet_libwallet/struct.Error.html) if an error is encountered.
+	/// * `TransactionExpired` if the context exists but the TTL has expired
+	/// * Missing context error if refresh removed the expired payer context
 	///
 	/// # Example
 	/// Set up as in [`new`](struct.Owner.html#method.new) method above.

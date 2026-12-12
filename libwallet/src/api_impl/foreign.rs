@@ -16,7 +16,7 @@
 
 use strum::IntoEnumIterator;
 
-use crate::api_impl::owner::{lock_outputs, post_tx};
+use crate::api_impl::owner::{check_ttl_for_parent, lock_outputs, post_tx};
 use crate::api_impl::types::update_tx_slate_state;
 use crate::backend::WalletBackend;
 use crate::internal::{selection, tx, updater};
@@ -75,26 +75,18 @@ where
 		return Err(Error::SlateState);
 	}
 	let tx = updater::retrieve_txs(w, None, Some(ret_slate.id), None, None, false)?;
-	let mut log_cutoff = ret_slate.ttl_cutoff_height;
+	let mut log_cutoff = Context::cutoff_height(None, ret_slate.ttl_cutoff_height);
 	if w.has_context(&ret_slate.id)? {
 		let context = w.get_private_context(keychain_mask, ret_slate.id.as_bytes())?;
 		let sent = tx.iter().find(|t| {
 			t.tx_type == TxLogEntryType::TxSent && t.parent_key_id == context.parent_key_id
 		});
-		let local_cutoff = context.auto_cancel_height(&ret_slate, sent);
-		log_cutoff = local_cutoff.unwrap_or(0);
+		log_cutoff = context.auto_cancel_height(&ret_slate, sent);
 		ret_slate.ttl_cutoff_height =
-			Context::cutoff_height(local_cutoff, ret_slate.ttl_cutoff_height).unwrap_or(0);
+			Context::cutoff_height(log_cutoff, ret_slate.ttl_cutoff_height).unwrap_or(0);
 	}
 	let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
-	let height = w.last_confirmed_height_for_parent(&parent_key_id)?;
-	let cutoff = ret_slate.ttl_cutoff_height;
-	if cutoff != 0
-		&& (height >= cutoff
-			|| (parent_key_id != w.parent_key_id() && w.last_confirmed_height()? >= cutoff))
-	{
-		return Err(Error::TransactionExpired);
-	}
+	let height = check_ttl_for_parent(w, &parent_key_id, ret_slate.ttl_cutoff_height, None)?;
 	// Don't do this multiple times
 	for t in &tx {
 		if t.tx_type == TxLogEntryType::TxReceived {
@@ -109,18 +101,15 @@ where
 
 	let keychain = w.keychain(keychain_mask)?;
 
-	let reply_cutoff = ret_slate.ttl_cutoff_height;
-	ret_slate.ttl_cutoff_height = log_cutoff;
 	let context = tx::add_output_to_slate(
 		w,
 		keychain_mask,
 		&mut ret_slate,
 		height,
 		&parent_key_id,
-		false,
+		log_cutoff,
 		use_test_rng,
 	)?;
-	ret_slate.ttl_cutoff_height = reply_cutoff;
 
 	// Add our contribution to the offset
 	ret_slate.adjust_offset(&keychain, &context)?;
@@ -206,13 +195,13 @@ where
 		.chain(stored_cutoff)
 		.min();
 	sl.ttl_cutoff_height = cutoff.unwrap_or(0);
-	if let Some(cutoff) = cutoff {
-		if w.w2n_client().get_chain_tip()?.0 >= cutoff
-			|| w.last_confirmed_height_for_parent(&context.parent_key_id)? >= cutoff
-		{
-			return Err(Error::TransactionExpired);
-		}
-	}
+	let tip = if let Some(cutoff) = cutoff {
+		let height = w.w2n_client().get_chain_tip()?.0;
+		check_ttl_for_parent(w, &context.parent_key_id, cutoff, Some(height))?;
+		Some(height)
+	} else {
+		None
+	};
 
 	if sl.state == SlateState::Invoice2 {
 		// Add our contribution to the offset
@@ -236,12 +225,12 @@ where
 			// Transaction was late locked, select inputs+change now
 			// and insert into original context
 
-			let current_height = w.w2n_client().get_chain_tip()?.0;
-			if sl.ttl_cutoff_height != 0 && current_height >= sl.ttl_cutoff_height {
-				return Err(Error::TransactionExpired);
-			}
-			let mut temp_sl =
-				tx::new_tx_slate(w, context.amount, false, 2, false, args.ttl_blocks)?;
+			let current_height = match tip {
+				Some(height) => height,
+				None => w.w2n_client().get_chain_tip()?.0,
+			};
+			let mut temp_sl = Slate::blank(2, false);
+			temp_sl.amount = context.amount;
 			let temp_context = selection::build_send_tx(
 				w,
 				&keychain,

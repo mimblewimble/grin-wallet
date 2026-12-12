@@ -198,13 +198,21 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 		batch.commit()
 	};
 	expired_invoice.ttl_cutoff_height = late.ttl_cutoff_height;
-	set_height(late.ttl_cutoff_height)?;
+	api1.create_account_path(mask1, "other")?;
 	let expired = libwallet::Error::TransactionExpired;
-	let pay = api1.process_invoice_tx(mask1, &expired_invoice, InitTxArgs::default());
-	assert_eq!(pay.unwrap_err(), expired);
-	assert_eq!(api1.tx_lock_outputs(mask1, &slate_i).unwrap_err(), expired);
-	assert_eq!(api1.finalize_tx(mask1, &late_reply).unwrap_err(), expired);
-	set_height(chain.head().unwrap().height)?;
+	for active in ["other", "default"] {
+		api1.set_active_account(mask1, active)?;
+		set_height(late.ttl_cutoff_height)?;
+		let args = InitTxArgs {
+			src_acct_name: Some("default".into()),
+			..Default::default()
+		};
+		let pay = api1.process_invoice_tx(mask1, &expired_invoice, args);
+		assert_eq!(pay.unwrap_err(), expired);
+		assert_eq!(api1.tx_lock_outputs(mask1, &slate_i).unwrap_err(), expired);
+		assert_eq!(api1.finalize_tx(mask1, &late_reply).unwrap_err(), expired);
+		set_height(chain.head().unwrap().height)?;
+	}
 
 	{
 		// Simulate a pre-upgrade context

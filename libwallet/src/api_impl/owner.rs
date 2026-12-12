@@ -844,7 +844,7 @@ where
 		&mut slate,
 		height,
 		&parent_key_id,
-		true,
+		None,
 		use_test_rng,
 	)?;
 
@@ -919,11 +919,7 @@ where
 
 	let local_cutoff = args.ttl_blocks.map(|blocks| height.saturating_add(blocks));
 	let cutoff = Context::cutoff_height(local_cutoff, slate.ttl_cutoff_height).unwrap_or(0);
-	if cutoff != 0
-		&& (height >= cutoff || w.last_confirmed_height_for_parent(&parent_key_id)? >= cutoff)
-	{
-		return Err(Error::TransactionExpired);
-	}
+	check_ttl_for_parent(w, &parent_key_id, cutoff, Some(height))?;
 	ret_slate.ttl_cutoff_height = cutoff;
 
 	// if this is compact mode, we need to create the transaction now
@@ -1033,14 +1029,14 @@ pub(super) fn lock_outputs<C: NodeClient, K: Keychain>(
 	let height = w.w2n_client().get_chain_tip()?.0;
 	let cutoff =
 		Context::cutoff_height(context.ttl_cutoff_height, sl.ttl_cutoff_height).unwrap_or(0);
-	if cutoff != 0
-		&& (height >= cutoff
-			|| w.last_confirmed_height_for_parent(&context.parent_key_id)? >= cutoff)
-	{
-		if sl.state == SlateState::Invoice2 && context.calculated_excess.is_some() {
+	if let Err(err) = check_ttl_for_parent(w, &context.parent_key_id, cutoff, Some(height)) {
+		if matches!(err, Error::TransactionExpired)
+			&& sl.state == SlateState::Invoice2
+			&& context.calculated_excess.is_some()
+		{
 			w.delete_unlogged_context(sl.id, context)?;
 		}
-		return Err(Error::TransactionExpired);
+		return Err(err);
 	}
 	selection::lock_tx_context(w, keychain_mask, &sl, height, context, excess, late_lock)
 }
@@ -1472,12 +1468,37 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	// Refuse if TTL is expired
-	let last_confirmed_height = w.last_confirmed_height()?;
-	if slate.ttl_cutoff_height != 0 && last_confirmed_height >= slate.ttl_cutoff_height {
+	let parent = w.parent_key_id();
+	check_ttl_for_parent(w, &parent, slate.ttl_cutoff_height, None).map(|_| ())
+}
+
+// Receive uses the account height without contacting the node
+pub(super) fn check_ttl_for_parent<C, K>(
+	w: &mut WalletBackend<C, K>,
+	parent: &Identifier,
+	cutoff: u64,
+	tip: Option<u64>,
+) -> Result<u64, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	if let Some(height) = tip {
+		if cutoff == 0 {
+			return Ok(height);
+		}
+		if height >= cutoff {
+			return Err(Error::TransactionExpired);
+		}
+	}
+	let height = w.last_confirmed_height_for_parent(parent)?;
+	if cutoff != 0
+		&& (height >= cutoff
+			|| (*parent != w.parent_key_id() && w.last_confirmed_height()? >= cutoff))
+	{
 		return Err(Error::TransactionExpired);
 	}
-	Ok(())
+	Ok(tip.unwrap_or(height))
 }
 
 /// Verify/validate arbitrary payment proof

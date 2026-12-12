@@ -208,7 +208,7 @@ pub fn add_output_to_slate<C, K>(
 	slate: &mut Slate,
 	current_height: u64,
 	parent_key_id: &Identifier,
-	is_initiator: bool,
+	log_cutoff: Option<u64>,
 	use_test_rng: bool,
 ) -> Result<Context, Error>
 where
@@ -224,7 +224,7 @@ where
 		current_height,
 		parent_key_id.clone(),
 		use_test_rng,
-		is_initiator,
+		log_cutoff,
 	)?;
 
 	// fill public keys
@@ -232,7 +232,7 @@ where
 
 	context.initial_sec_key = context.sec_key.clone();
 
-	if !is_initiator {
+	if slate.state == crate::SlateState::Standard1 {
 		// perform partial sig
 		slate.fill_round_2(&keychain, &context.sec_key, &context.sec_nonce)?;
 		// update excess in stored transaction
