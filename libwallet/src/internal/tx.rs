@@ -208,7 +208,7 @@ pub fn add_output_to_slate<C, K>(
 	slate: &mut Slate,
 	current_height: u64,
 	parent_key_id: &Identifier,
-	is_initiator: bool,
+	log_cutoff: Option<u64>,
 	use_test_rng: bool,
 ) -> Result<Context, Error>
 where
@@ -224,7 +224,7 @@ where
 		current_height,
 		parent_key_id.clone(),
 		use_test_rng,
-		is_initiator,
+		log_cutoff,
 	)?;
 
 	// fill public keys
@@ -232,7 +232,7 @@ where
 
 	context.initial_sec_key = context.sec_key.clone();
 
-	if !is_initiator {
+	if slate.state == crate::SlateState::Standard1 {
 		// perform partial sig
 		slate.fill_round_2(&keychain, &context.sec_key, &context.sec_nonce)?;
 		// update excess in stored transaction
@@ -352,6 +352,7 @@ where
 	let first = tx_vec
 		.first()
 		.ok_or_else(|| Error::TransactionDoesntExist(tx_id_string.clone()))?;
+	let slate_id = first.tx_slate_id;
 	let entries = if let Some(id) = first.tx_slate_id {
 		let mut entries = Vec::new();
 		for entry in wallet.tx_log_iter()? {
@@ -397,6 +398,13 @@ where
 	}
 	let outputs: Vec<_> = wallet.iter()?.collect();
 	let mut batch = wallet.batch(keychain_mask)?;
+	if let Some(id) = slate_id {
+		if sent == 0 {
+			batch.cancel_received_context(id, &entries)?;
+		} else {
+			batch.delete_private_context(id.as_bytes())?;
+		}
+	}
 	for tx in entries {
 		let parent = tx.parent_key_id.clone();
 		let associated = outputs

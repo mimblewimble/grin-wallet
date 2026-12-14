@@ -1228,6 +1228,7 @@ where
 			})
 			.collect::<Result<Vec<_>, libwallet::Error>>()?;
 		display::estimate(slate.amount, strategies, dark_scheme);
+		return Ok(());
 	} else {
 		let init_args = InitTxArgs {
 			src_acct_name: None,
@@ -1261,14 +1262,14 @@ where
 		tor_config.set_bridge(b);
 	}
 
-	let output_sp = || -> Result<(), Error> {
+	let output_sp = |owner_api: &mut Owner<L, C, K>, lock_outputs: bool| -> Result<(), Error> {
 		Ok(output_slatepack(
 			owner_api,
 			keychain_mask,
 			&slate,
 			ret_address.clone(),
 			args.outfile,
-			true,
+			lock_outputs,
 			false,
 			args.slatepack_qr,
 			None,
@@ -1277,9 +1278,10 @@ where
 
 	let can_send = tor_config.send_tor(args.skip_tor);
 	if test_mode || !can_send || ret_address.is_none() {
-		return output_sp();
+		return output_sp(owner_api, true);
 	}
 
+	owner_api.tx_lock_outputs(keychain_mask, &slate)?;
 	let dest = ret_address.as_ref().unwrap();
 	let res = try_slatepack_sync_workflow(&slate, dest, &tor_config, true);
 
@@ -1304,7 +1306,11 @@ where
 		}
 		Err(e) => {
 			error!("Error sending slate sync: {}", e);
-			output_sp()?;
+			println!(
+				"Outputs are locked. Check payment status before using `cancel -t {}`",
+				slate.id
+			);
+			output_sp(owner_api, false)?;
 		}
 	}
 	Ok(())

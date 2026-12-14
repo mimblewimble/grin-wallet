@@ -16,15 +16,15 @@
 
 use strum::IntoEnumIterator;
 
-use super::owner::tx_lock_outputs;
-use crate::api_impl::owner::{check_ttl, post_tx};
+use crate::api_impl::owner::{check_ttl_for_parent, lock_outputs, post_tx};
 use crate::api_impl::types::update_tx_slate_state;
 use crate::backend::WalletBackend;
 use crate::internal::{selection, tx, updater};
 use crate::slate_versions::SlateVersion;
 use crate::slatepack::SlatepackAddressIndex;
 use crate::{
-	address, BlockFees, CbData, Error, NodeClient, Slate, SlateState, TxLogEntryType, VersionInfo,
+	address, BlockFees, CbData, Context, Error, NodeClient, Slate, SlateState, TxLogEntryType,
+	VersionInfo,
 };
 use grin_core::core::FeeFields;
 use grin_keychain::Keychain;
@@ -74,22 +74,31 @@ where
 	if ret_slate.state != SlateState::Standard1 {
 		return Err(Error::SlateState);
 	}
-	check_ttl(w, &ret_slate)?;
-	let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
-	// Don't do this multiple times
 	let tx = updater::retrieve_txs(w, None, Some(ret_slate.id), None, None, false)?;
+	let mut log_cutoff = Context::cutoff_height(None, ret_slate.ttl_cutoff_height);
+	if w.has_context(&ret_slate.id)? {
+		let context = w.get_private_context(keychain_mask, ret_slate.id.as_bytes())?;
+		let sent = tx.iter().find(|t| {
+			t.tx_type == TxLogEntryType::TxSent && t.parent_key_id == context.parent_key_id
+		});
+		log_cutoff = context.auto_cancel_height(&ret_slate, sent);
+		ret_slate.ttl_cutoff_height =
+			Context::cutoff_height(log_cutoff, ret_slate.ttl_cutoff_height).unwrap_or(0);
+	}
+	let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
+	let height = check_ttl_for_parent(w, &parent_key_id, ret_slate.ttl_cutoff_height, None)?;
+	// Don't do this multiple times
 	for t in &tx {
 		if t.tx_type == TxLogEntryType::TxReceived {
 			return Err(Error::TransactionAlreadyReceived(ret_slate.id.to_string()));
 		}
-		if t.tx_type == TxLogEntryType::TxReceivedCancelled {
+		if t.tx_type.is_cancelled() {
 			return Err(Error::TransactionWasCancelled(ret_slate.id.to_string()));
 		}
 	}
 
 	ret_slate.tx = Some(Slate::empty_transaction());
 
-	let height = w.last_confirmed_height_for_parent(&parent_key_id)?;
 	let keychain = w.keychain(keychain_mask)?;
 
 	let context = tx::add_output_to_slate(
@@ -98,7 +107,7 @@ where
 		&mut ret_slate,
 		height,
 		&parent_key_id,
-		false,
+		log_cutoff,
 		use_test_rng,
 	)?;
 
@@ -143,19 +152,57 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
+	const LEGACY_LATE_LOCK_ERROR: &str = "Restart the legacy late-lock send";
+	let mut stored_cutoff: Option<u64> = None;
 	for entry in w.tx_log_iter()? {
 		let entry = entry?;
 		if entry.tx_slate_id == Some(slate.id)
 			&& matches!(
 				entry.tx_type,
-				TxLogEntryType::TxSentCancelled | TxLogEntryType::TxReceivedCancelled
+				TxLogEntryType::TxSent | TxLogEntryType::TxReceived
 			) {
+			stored_cutoff = stored_cutoff
+				.into_iter()
+				.chain(entry.ttl_cutoff_height.filter(|height| *height != 0))
+				.min();
+		}
+		if entry.tx_slate_id == Some(slate.id) && entry.tx_type.is_cancelled() {
 			return Err(Error::TransactionWasCancelled(slate.id.to_string()));
 		}
 	}
 	let mut sl = slate.clone();
-	let mut context = w.get_private_context(keychain_mask, sl.id.as_bytes())?;
-	check_ttl(w, &sl)?;
+	let mut context = match w.get_private_context(keychain_mask, sl.id.as_bytes()) {
+		Ok(context) => context,
+		Err(err) => {
+			if !w.has_context(&sl.id)? {
+				return Err(Error::TransactionDoesntExist(sl.id.to_string()));
+			}
+			return Err(err);
+		}
+	};
+	if sl.state == SlateState::Standard2 && context.ttl_cutoff_height.is_none() {
+		if let Some(args) = context.late_lock_args.as_ref() {
+			if args.ttl_blocks.is_some() {
+				w.delete_unlogged_context(sl.id, &context)?;
+				return Err(Error::Compatibility(LEGACY_LATE_LOCK_ERROR.into()));
+			}
+			context.ttl_cutoff_height = Some(0);
+		}
+	}
+
+	let cutoff = Context::cutoff_height(context.ttl_cutoff_height, sl.ttl_cutoff_height)
+		.into_iter()
+		.chain(stored_cutoff)
+		.min();
+	sl.ttl_cutoff_height = cutoff.unwrap_or(0);
+	let tip = if let Some(cutoff) = cutoff {
+		let height = w.w2n_client().get_chain_tip()?.0;
+		check_ttl_for_parent(w, &context.parent_key_id, cutoff, Some(height))?;
+		Some(height)
+	} else {
+		None
+	};
+
 	if sl.state == SlateState::Invoice2 {
 		// Add our contribution to the offset
 		sl.adjust_offset(&w.keychain(keychain_mask)?, &context)?;
@@ -194,9 +241,12 @@ where
 			// Transaction was late locked, select inputs+change now
 			// and insert into original context
 
-			let current_height = w.w2n_client().get_chain_tip()?.0;
-			let mut temp_sl =
-				tx::new_tx_slate(w, context.amount, false, 2, false, args.ttl_blocks)?;
+			let current_height = match tip {
+				Some(height) => height,
+				None => w.w2n_client().get_chain_tip()?.0,
+			};
+			let mut temp_sl = Slate::blank(2, false);
+			temp_sl.amount = context.amount;
 			let temp_context = selection::build_send_tx(
 				w,
 				&keychain,
@@ -218,15 +268,7 @@ where
 			context.input_ids = temp_context.input_ids;
 			context.output_ids = temp_context.output_ids;
 
-			// Store the updated context
-			{
-				let mut batch = w.batch(keychain_mask)?;
-				batch.save_private_context(sl.id.as_bytes(), &context)?;
-				batch.commit()?;
-			}
-
-			// Now do the actual locking
-			tx_lock_outputs(w, keychain_mask, &sl)?;
+			lock_outputs(w, keychain_mask, &sl, &context, true)?;
 		}
 
 		// Add our contribution to the offset
