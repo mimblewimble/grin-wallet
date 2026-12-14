@@ -19,7 +19,9 @@ use crate::api_impl::owner_updater::StatusMessage;
 use crate::internal::{keys, scan, selection, tx, updater};
 use crate::slate::{PaymentInfo, Slate, SlateState};
 use crate::slatepack::SlatepackAddressIndex;
-use crate::types::{AcctPathMapping, NodeClient, OutputData, OutputStatus, TxLogEntry, WalletInfo};
+use crate::types::{
+	AcctPathMapping, Context, NodeClient, OutputData, OutputStatus, TxLogEntry, WalletInfo,
+};
 use crate::{
 	address,
 	mwixnet::{
@@ -327,34 +329,31 @@ where
 			Ok(_) => Ok(()),
 			Err(_) => {
 				// Collect indexes for transactions.
-				let collect_indexes =
-					|outstanding: bool,
-					 secret_indices: &Vec<SlatepackAddressIndex>|
-					 -> Result<Vec<SlatepackAddressIndex>, Error> {
-						wallet_lock!(wallet_inst, w);
-						let mut indices: Vec<SlatepackAddressIndex> = w
-							.tx_log_iter()?
-							.flatten()
-							.filter(|tx| {
-								let tx_type = if outstanding {
-									!tx.confirmed
-										&& (tx.tx_type == TxLogEntryType::TxReceived
-											|| tx.tx_type == TxLogEntryType::TxSent
-											|| tx.tx_type == TxLogEntryType::TxReverted)
-								} else {
-									tx.confirmed
-										&& tx.tx_type != TxLogEntryType::TxReceivedCancelled
-										&& tx.tx_type != TxLogEntryType::TxSentCancelled
-								};
-								tx_type && tx.parent_key_id == w.parent_key_id()
-							})
-							.filter_map(|t| t.address_index)
-							.filter(|i| !secret_indices.contains(i))
-							.collect();
-						indices.sort_unstable();
-						indices.dedup();
-						Ok(indices)
-					};
+				let collect_indexes = |outstanding: bool,
+				                       secret_indices: &Vec<SlatepackAddressIndex>|
+				 -> Result<Vec<SlatepackAddressIndex>, Error> {
+					wallet_lock!(wallet_inst, w);
+					let mut indices: Vec<SlatepackAddressIndex> = w
+						.tx_log_iter()?
+						.flatten()
+						.filter(|tx| {
+							let tx_type = if outstanding {
+								!tx.confirmed
+									&& (tx.tx_type == TxLogEntryType::TxReceived
+										|| tx.tx_type == TxLogEntryType::TxSent
+										|| tx.tx_type == TxLogEntryType::TxReverted)
+							} else {
+								tx.confirmed || tx.tx_type.is_cancelled()
+							};
+							tx_type && tx.parent_key_id == w.parent_key_id()
+						})
+						.filter_map(|t| t.address_index)
+						.filter(|i| !secret_indices.contains(i))
+						.collect();
+					indices.sort_unstable();
+					indices.dedup();
+					Ok(indices)
+				};
 				let mut indexes = collect_indexes(true, &secret_indices)?;
 				match try_decrypt_with(&mut indexes) {
 					Ok(_) => Ok(()),
@@ -375,18 +374,13 @@ where
 								}
 								let mut indexes: Vec<SlatepackAddressIndex> = {
 									wallet_lock!(wallet_inst, w);
+									let parent = w.parent_key_id();
 									w.private_context_iter()?
 										.flatten()
-										.filter(|c| {
-											let index =
-												if let Some(i) = c.payment_proof_derivation_index {
-													!secret_indices.contains(&i)
-												} else {
-													false
-												};
-											c.parent_key_id == w.parent_key_id() && index
-										})
-										.map(|c| c.payment_proof_derivation_index.unwrap())
+										.filter(|c| c.parent_key_id == parent)
+										.filter_map(|c| c.payment_proof_derivation_index)
+										.chain(w.expired_slatepack_indices()?)
+										.filter(|i| !secret_indices.contains(i))
 										.collect()
 								};
 								indexes.sort_unstable();
@@ -612,14 +606,12 @@ where
 			.1
 			.iter()
 			.filter(|t| t.tx_type == TxLogEntryType::TxSent)
-			.count()
-			== 1
+			.count() == 1
 		&& txs
 			.1
 			.iter()
 			.filter(|t| t.tx_type == TxLogEntryType::TxReceived)
-			.count()
-			== 1
+			.count() == 1
 	{
 		txs.1.retain(|t| t.tx_type == TxLogEntryType::TxSent);
 	}
@@ -800,6 +792,7 @@ where
 	{
 		let mut batch = w.batch(keychain_mask)?;
 		context.payment_proof_derivation_index = Some(address_index);
+		context.ttl_cutoff_height = Some(slate.ttl_cutoff_height);
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
@@ -851,7 +844,7 @@ where
 		&mut slate,
 		height,
 		&parent_key_id,
-		true,
+		None,
 		use_test_rng,
 	)?;
 
@@ -903,7 +896,6 @@ where
 		return Err(Error::SlateState);
 	}
 	let mut ret_slate = slate.clone();
-	check_ttl(w, &ret_slate)?;
 	let parent_key_id = w.parent_key_id_for(args.src_acct_name.as_deref())?;
 	// Don't do this multiple times
 	let tx = updater::retrieve_txs(w, None, Some(ret_slate.id), None, None, false)?;
@@ -911,7 +903,7 @@ where
 		if t.tx_type == TxLogEntryType::TxSent {
 			return Err(Error::TransactionAlreadyReceived(ret_slate.id.to_string()));
 		}
-		if t.tx_type == TxLogEntryType::TxSentCancelled {
+		if t.tx_type.is_cancelled() {
 			return Err(Error::TransactionWasCancelled(ret_slate.id.to_string()));
 		}
 	}
@@ -925,10 +917,10 @@ where
 
 	let height = w.w2n_client().get_chain_tip()?.0;
 
-	// update ttl if desired
-	if let Some(b) = args.ttl_blocks {
-		ret_slate.ttl_cutoff_height = height + b;
-	}
+	let local_cutoff = args.ttl_blocks.map(|blocks| height.saturating_add(blocks));
+	let cutoff = Context::cutoff_height(local_cutoff, slate.ttl_cutoff_height).unwrap_or(0);
+	check_ttl_for_parent(w, &parent_key_id, cutoff, Some(height))?;
+	ret_slate.ttl_cutoff_height = cutoff;
 
 	// if this is compact mode, we need to create the transaction now
 	ret_slate.tx = Some(Slate::empty_transaction());
@@ -983,6 +975,7 @@ where
 	// receive the transaction back
 	{
 		let mut batch = w.batch(keychain_mask)?;
+		context.ttl_cutoff_height = Some(local_cutoff.unwrap_or(0));
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
@@ -1006,25 +999,46 @@ where
 	K: Keychain,
 {
 	let context = w.get_private_context(keychain_mask, slate.id.as_bytes())?;
+	lock_outputs(w, keychain_mask, slate, &context, false)
+}
+
+pub(super) fn lock_outputs<C: NodeClient, K: Keychain>(
+	w: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	slate: &Slate,
+	context: &Context,
+	late_lock: bool,
+) -> Result<(), Error> {
 	if slate.state == SlateState::Invoice2 && context.input_ids.is_empty() {
 		return Err(Error::SlateState);
 	}
-	let mut excess_override = None;
+	let mut excess = None;
 
 	let mut sl = slate.clone();
 
 	if sl.tx.is_none() {
 		sl.tx = Some(Slate::empty_transaction());
-		selection::repopulate_tx(w, keychain_mask, &mut sl, &context, true)?;
+		selection::repopulate_tx(w, keychain_mask, &mut sl, context, true)?;
 	}
 
 	if slate.participant_data.len() == 1 {
 		// purely for invoice workflow, payer needs the excess back temporarily for storage
-		excess_override = context.calculated_excess;
+		excess = context.calculated_excess;
 	}
 
 	let height = w.w2n_client().get_chain_tip()?.0;
-	selection::lock_tx_context(w, keychain_mask, &sl, height, &context, excess_override)
+	let cutoff =
+		Context::cutoff_height(context.ttl_cutoff_height, sl.ttl_cutoff_height).unwrap_or(0);
+	if let Err(err) = check_ttl_for_parent(w, &context.parent_key_id, cutoff, Some(height)) {
+		if matches!(err, Error::TransactionExpired)
+			&& sl.state == SlateState::Invoice2
+			&& context.calculated_excess.is_some()
+		{
+			w.delete_unlogged_context(sl.id, context)?;
+		}
+		return Err(err);
+	}
+	selection::lock_tx_context(w, keychain_mask, &sl, height, context, excess, late_lock)
 }
 
 /// Finalize slate
@@ -1245,6 +1259,9 @@ where
 
 		wallet_lock!(wallet_inst, w);
 		let mut batch = w.batch(keychain_mask)?;
+		if !info.hash.is_empty() {
+			batch.delete_expired_private_contexts(info.height)?;
+		}
 		batch.save_last_scanned_block(info)?;
 		batch.commit()?;
 	}
@@ -1415,6 +1432,9 @@ where
 
 		wallet_lock!(wallet_inst, w);
 		let mut batch = w.batch(keychain_mask)?;
+		if !info.hash.is_empty() {
+			batch.delete_expired_private_contexts(info.height)?;
+		}
 		batch.save_last_scanned_block(info)?;
 		// init considered complete after first successful update
 		batch.save_init_status(WalletInitStatus::InitComplete)?;
@@ -1448,12 +1468,37 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	// Refuse if TTL is expired
-	let last_confirmed_height = w.last_confirmed_height()?;
-	if slate.ttl_cutoff_height != 0 && last_confirmed_height >= slate.ttl_cutoff_height {
+	let parent = w.parent_key_id();
+	check_ttl_for_parent(w, &parent, slate.ttl_cutoff_height, None).map(|_| ())
+}
+
+// Receive uses the account height without contacting the node
+pub(super) fn check_ttl_for_parent<C, K>(
+	w: &mut WalletBackend<C, K>,
+	parent: &Identifier,
+	cutoff: u64,
+	tip: Option<u64>,
+) -> Result<u64, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	if let Some(height) = tip {
+		if cutoff == 0 {
+			return Ok(height);
+		}
+		if height >= cutoff {
+			return Err(Error::TransactionExpired);
+		}
+	}
+	let height = w.last_confirmed_height_for_parent(parent)?;
+	if cutoff != 0
+		&& (height >= cutoff
+			|| (*parent != w.parent_key_id() && w.last_confirmed_height()? >= cutoff))
+	{
 		return Err(Error::TransactionExpired);
 	}
-	Ok(())
+	Ok(tip.unwrap_or(height))
 }
 
 /// Verify/validate arbitrary payment proof

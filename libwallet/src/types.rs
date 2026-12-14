@@ -19,8 +19,7 @@ use crate::config::{TorWalletConfig, WalletConfig};
 use crate::error::Error;
 use crate::slate_versions::ser as dalek_ser;
 use crate::slatepack::SlatepackAddressIndex;
-use crate::{InitTxArgs, SlateState, WalletBackend};
-
+use crate::{InitTxArgs, Slate, SlateState, WalletBackend};
 use chrono::prelude::*;
 use ed25519_dalek::Signature as DalekSignature;
 use ed25519_dalek::VerifyingKey as DalekPublicKey;
@@ -403,9 +402,47 @@ pub struct Context {
 	/// remove it from the slate on return
 	#[zeroize(skip)]
 	pub calculated_excess: Option<pedersen::Commitment>,
+	/// Own cutoff height, 0 for no TTL and None if not recorded
+	#[serde(with = "secp_ser::opt_string_or_u64")]
+	#[serde(default)]
+	pub ttl_cutoff_height: Option<u64>,
 }
 
 impl Context {
+	pub(crate) fn cutoff_height(local_cutoff: Option<u64>, slate_cutoff: u64) -> Option<u64> {
+		let slate_cutoff = (slate_cutoff != 0).then_some(slate_cutoff);
+		local_cutoff
+			.filter(|height| *height != 0)
+			.into_iter()
+			.chain(slate_cutoff)
+			.min()
+	}
+
+	pub(crate) fn auto_cancel_height(
+		&self,
+		slate: &Slate,
+		sent: Option<&TxLogEntry>,
+	) -> Option<u64> {
+		// Only legacy contexts need a fallback
+		let height = match (self.ttl_cutoff_height, sent) {
+			(Some(height), _) => height,
+			(None, Some(tx)) => tx.ttl_cutoff_height?,
+			(None, None)
+				if self
+					.late_lock_args
+					.as_ref()
+					.is_some_and(|args| args.ttl_blocks.is_none()) =>
+			{
+				return None
+			}
+			(None, None) if matches!(slate.state, SlateState::Standard1 | SlateState::Invoice2) => {
+				slate.ttl_cutoff_height
+			}
+			_ => return None,
+		};
+		(height != 0).then_some(height)
+	}
+
 	/// Create a new context with defaults
 	pub fn new(
 		secp: &Secp256k1,
@@ -452,6 +489,7 @@ impl Context {
 			payment_proof_derivation_index: None,
 			late_lock_args: None,
 			calculated_excess: None,
+			ttl_cutoff_height: None,
 		}
 	}
 }
@@ -613,6 +651,12 @@ pub enum TxLogEntryType {
 	TxSentCancelled,
 	/// Received transaction that was reverted on-chain
 	TxReverted,
+}
+
+impl TxLogEntryType {
+	pub(crate) fn is_cancelled(&self) -> bool {
+		matches!(self, Self::TxSentCancelled | Self::TxReceivedCancelled)
+	}
 }
 
 impl fmt::Display for TxLogEntryType {
@@ -1018,6 +1062,17 @@ mod tests {
 
 		let none2 = serde_json::from_str::<TestSer>("{}").unwrap();
 		assert_eq!(none, none2);
+	}
+
+	#[test]
+	fn context_cutoff_default() {
+		let parent = ExtKeychainPath::new(1, 1, 0, 0, 0).to_identifier();
+		let keychain = ExtKeychain::from_random_seed(true).unwrap();
+		let context = Context::new(keychain.secp(), &parent, false, true);
+		let mut value = serde_json::to_value(context).unwrap();
+		value.as_object_mut().unwrap().remove("ttl_cutoff_height");
+		let old: Context = serde_json::from_value(value).unwrap();
+		assert_eq!(old.ttl_cutoff_height, None);
 	}
 
 	#[test]
