@@ -84,6 +84,10 @@ pub enum Error {
 	#[error("Wallet store error: {0}")]
 	Backend(String),
 
+	/// Wallet backend error when record not found
+	#[error("Wallet store error: {0}")]
+	BackendRecordNotFound(String),
+
 	/// Callback implementation error conversion
 	#[error("Restore Error")]
 	Restore,
@@ -365,7 +369,10 @@ impl From<grin_wallet_config::ConfigError> for Error {
 
 impl From<grin_store::Error> for Error {
 	fn from(error: grin_store::Error) -> Error {
-		Error::Backend(format!("{}", error))
+		match error {
+			grin_store::Error::NotFoundErr(e) => Error::BackendRecordNotFound(format!("{:?}", e)),
+			e => Error::Backend(format!("{}", e)),
+		}
 	}
 }
 

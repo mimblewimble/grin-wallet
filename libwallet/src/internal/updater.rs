@@ -940,17 +940,23 @@ where
 		let commit = wallet.calc_commit_for_cache(keychain_mask, amount, &key_id)?;
 		let mut batch = wallet.batch(keychain_mask)?;
 
-		let existing = batch.get(&key_id, &None).ok();
-		if let Some(existing) = existing {
-			if !existing.is_coinbase {
-				return Err(Error::ReceiveCoinbase(
-					"Output with same key already exists and its not coinbase!".to_string(),
-				));
+		match batch.get(&key_id, &None) {
+			Ok(existing) => {
+				if !existing.is_coinbase {
+					return Err(Error::ReceiveCoinbase(
+						"Output with same key already exists and its not coinbase!".to_string(),
+					));
+				}
+				if existing.status != OutputStatus::Unconfirmed {
+					return Err(Error::ReceiveCoinbase(
+						"Coinbase output with same key already confirmed!".to_string(),
+					));
+				}
 			}
-			if existing.status != OutputStatus::Unconfirmed {
-				return Err(Error::ReceiveCoinbase(
-					"Coinbase output with same key already confirmed!".to_string(),
-				));
+			Err(e) => {
+				if !matches!(e, Error::BackendRecordNotFound { .. }) {
+					return Err(Error::Backend(e.to_string()));
+				}
 			}
 		}
 
