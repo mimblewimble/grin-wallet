@@ -1057,7 +1057,7 @@ where
 						.is_some_and(|cutoff| cutoff != 0 && height >= cutoff) =>
 				{
 					let index = context.payment_proof_derivation_index;
-					expired.insert(id, (key, context.parent_key_id.clone(), index));
+					expired.insert(id, (key, context.parent_key_id, index));
 				}
 				Err(err) => warn!("Skipping unreadable private transaction context {id}: {err}"),
 				_ => {}

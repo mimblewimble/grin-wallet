@@ -265,8 +265,8 @@ where
 			)?;
 
 			// Add inputs and outputs to original context
-			context.input_ids = temp_context.input_ids.clone();
-			context.output_ids = temp_context.output_ids.clone();
+			context.input_ids = temp_context.input_ids;
+			context.output_ids = temp_context.output_ids;
 
 			lock_outputs(w, keychain_mask, &sl, &context, true)?;
 		}

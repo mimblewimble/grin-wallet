@@ -965,8 +965,8 @@ where
 		context.initial_sec_key = c.initial_sec_key.clone();
 		context.initial_sec_nonce = c.initial_sec_nonce.clone();
 		context.amount = c.amount;
-		context.output_ids.extend(c.output_ids.clone());
-		context.input_ids.extend(c.input_ids.clone());
+		context.output_ids.extend(c.output_ids);
+		context.input_ids.extend(c.input_ids);
 	}
 
 	selection::repopulate_tx(w, keychain_mask, &mut ret_slate, &context, false)?;
