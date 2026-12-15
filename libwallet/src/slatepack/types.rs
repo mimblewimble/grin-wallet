@@ -221,7 +221,9 @@ impl Slatepack {
 		}
 		self.payload = decrypted.split_off(payload_start);
 		let meta = byte_ser::from_bytes::<SlatepackEncMetadataBin>(&decrypted)
-			.map_err(|_| Error::SlatepackSer)?
+			.map_err(|e| {
+				Error::SlatepackDeser(format!("Error deserializing decrypted slatepack: {}", e))
+			})?
 			.0;
 		self.sender = meta.sender;
 		self.encrypted_meta.recipients = meta.recipients;
