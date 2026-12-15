@@ -355,6 +355,8 @@ mod tests {
 	#[test]
 	fn wallet_seed_encrypt() {
 		static_assertions::assert_impl_all!(WalletSeed: ZeroizeOnDrop);
+		static_assertions::assert_not_impl_any!(WalletSeed: std::fmt::Debug);
+		static_assertions::assert_not_impl_any!(crate::libwallet::Context: std::fmt::Debug);
 
 		// Wrong entropy size.
 		let wrong_entropy_size = WalletSeed::init_new(31, false, None).err();
