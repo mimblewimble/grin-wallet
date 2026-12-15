@@ -232,7 +232,12 @@ where
 		}
 
 		// Set owner permissions for wallet dir.
-		grin_util::file::set_owner_permissions(&data_dir)?;
+		match grin_util::file::set_owner_permissions(&data_dir) {
+			Ok(_) => {}
+			Err(e) => {
+				error!("Can not set owner permission for {}: {}", data_dir_name, e);
+			}
+		}
 
 		let mut wallet: WalletBackend<C, K> =
 			match WalletBackend::new(data_dir_name, self.node_client.clone()) {

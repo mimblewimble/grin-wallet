@@ -22,6 +22,7 @@ use crate::util::logger::LoggingConfig;
 use crate::util::{Mutex, RwLock};
 
 use lazy_static::lazy_static;
+use log::error;
 use rand::{thread_rng, Rng};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -269,7 +270,18 @@ fn check_api_secret_file(
 	} else {
 		grin_config::config::check_api_secret(&api_secret_path)?;
 	}
-	grin_util::file::set_owner_permissions(&api_secret_path)?;
+	match grin_util::file::set_owner_permissions(&api_secret_path) {
+		Ok(_) => {}
+		Err(e) => {
+			let msg = format!(
+				"Can not set owner permission for {}: {}",
+				api_secret_path.display(),
+				e
+			);
+			error!("{}", msg);
+			println!("{}", msg);
+		}
+	}
 	Ok(())
 }
 
