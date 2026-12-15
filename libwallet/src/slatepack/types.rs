@@ -404,8 +404,13 @@ impl Readable for SlatepackBin {
 		// start of header
 		let mut bytes_to_payload = reader.read_u32()?;
 
-		let (sender, b) = read_slatepack_addr_data(opt_flags, reader, bytes_to_payload)?;
-		bytes_to_payload = b;
+		let sender = if opt_flags & 0x01 > 0 {
+			let (sender, b) = read_slatepack_addr_data(reader, bytes_to_payload)?;
+			bytes_to_payload = b;
+			Some(sender)
+		} else {
+			None
+		};
 
 		// skip over any unknown future fields until header
 		while bytes_to_payload > 0 {
@@ -626,8 +631,13 @@ impl Readable for SlatepackEncMetadataBin {
 			.checked_sub(2)
 			.ok_or(ser::Error::CorruptedData)?;
 
-		let (sender, b) = read_slatepack_addr_data(opt_flags, reader, bytes_remaining)?;
-		bytes_remaining = b;
+		let sender = if opt_flags & 0x01 > 0 {
+			let (sender, b) = read_slatepack_addr_data(reader, bytes_remaining)?;
+			bytes_remaining = b;
+			Some(sender)
+		} else {
+			None
+		};
 
 		let mut recipients = vec![];
 		if opt_flags & 0x02 > 0 {
@@ -637,17 +647,8 @@ impl Readable for SlatepackEncMetadataBin {
 				.checked_sub(2)
 				.ok_or(ser::Error::CorruptedData)?;
 			for _ in 0..count {
-				let addr = SlatepackAddress::read(reader)?;
-				let len = match addr.encoded_len() {
-					Ok(e) => e as u32,
-					Err(e) => {
-						error!("Cannot parse Slatepack address: {}", e);
-						return Err(ser::Error::CorruptedData);
-					}
-				};
-				bytes_remaining = bytes_remaining
-					.checked_sub(len)
-					.ok_or(ser::Error::CorruptedData)?;
+				let (addr, b) = read_slatepack_addr_data(reader, bytes_remaining)?;
+				bytes_remaining = b;
 				recipients.push(addr);
 			}
 		}
@@ -667,26 +668,20 @@ impl Readable for SlatepackEncMetadataBin {
 
 /// Read slatepack address from buffer.
 fn read_slatepack_addr_data<R: Reader>(
-	opt_flags: u16,
 	reader: &mut R,
 	mut bytes_remaining: u32,
-) -> Result<(Option<SlatepackAddress>, u32), ser::Error> {
-	let addr = if opt_flags & 0x01 > 0 {
-		let addr = SlatepackAddress::read(reader)?;
-		let len = match addr.encoded_len() {
-			Ok(e) => e as u32,
-			Err(e) => {
-				error!("Cannot parse Slatepack address: {}", e);
-				return Err(ser::Error::CorruptedData);
-			}
-		};
-		bytes_remaining = bytes_remaining
-			.checked_sub(len)
-			.ok_or(ser::Error::CorruptedData)?;
-		Some(addr)
-	} else {
-		None
+) -> Result<(SlatepackAddress, u32), ser::Error> {
+	let addr = SlatepackAddress::read(reader)?;
+	let len = match addr.encoded_len() {
+		Ok(e) => e as u32,
+		Err(e) => {
+			error!("Cannot parse Slatepack address: {}", e);
+			return Err(ser::Error::CorruptedData);
+		}
 	};
+	bytes_remaining = bytes_remaining
+		.checked_sub(len)
+		.ok_or(ser::Error::CorruptedData)?;
 	Ok((addr, bytes_remaining))
 }
 
