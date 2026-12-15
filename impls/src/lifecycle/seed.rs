@@ -339,7 +339,9 @@ impl EncryptedWalletSeed {
 			);
 
 			if let Ok(seed) = res {
-				return Ok(WalletSeed::from_bytes(seed));
+				let len = seed.len();
+				ciphertext.truncate(len);
+				return Ok(WalletSeed(ciphertext));
 			}
 		}
 		Err(Error::Encryption)
@@ -368,8 +370,7 @@ mod tests {
 		assert!(
 			enc_wallet_seed
 				.decrypt_with_iterations(&password, &[220_000])
-				.unwrap()
-				== wallet_seed
+				.unwrap() == wallet_seed
 		);
 
 		// Wrong password
