@@ -214,7 +214,7 @@ where
 	}
 
 	/// Builds a new unconfirmed coinbase output in the wallet, generally for inclusion in a
-	/// potential new block's coinbase output during mining.
+	/// potential new block's coinbase output during mining. It requires live node to get current height.
 	///
 	/// All potential coinbase outputs are created as 'Unconfirmed' with the coinbase flag set.
 	/// If a potential coinbase output is found on the chain after a wallet update, it status
@@ -282,7 +282,7 @@ where
 		)
 	}
 
-	/// Recieve a tranaction created by another party, returning the modified
+	/// Receive a transaction created by another party, returning the modified
 	/// [`Slate`](../grin_wallet_libwallet/slate/struct.Slate.html) object, modified with
 	/// the recipient's output for the transaction amount, and public signature data. This slate can
 	/// then be sent back to the sender to finalize the transaction via the
