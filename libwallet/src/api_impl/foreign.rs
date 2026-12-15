@@ -40,8 +40,8 @@ pub fn check_version() -> VersionInfo {
 	}
 }
 
-/// Build a coinbase transaction
-pub fn build_coinbase<C, K>(
+/// Build a coinbase transaction for height
+pub fn build_coinbase_for_height<C, K>(
 	w: &mut WalletBackend<C, K>,
 	current_height: u64,
 	keychain_mask: Option<&SecretKey>,
@@ -52,7 +52,21 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	updater::build_coinbase(w, current_height, keychain_mask, block_fees, test_mode)
+	updater::build_coinbase_for_height(w, current_height, keychain_mask, block_fees, test_mode)
+}
+
+/// Build a coinbase transaction
+pub fn build_coinbase<C, K>(
+	w: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	block_fees: &BlockFees,
+	test_mode: bool,
+) -> Result<CbData, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	updater::build_coinbase(w, keychain_mask, block_fees, test_mode)
 }
 
 /// Receive a tx as recipient

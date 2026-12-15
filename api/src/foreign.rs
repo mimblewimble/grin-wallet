@@ -273,7 +273,7 @@ where
 			)?;
 		}
 		let current_height = w.w2n_client().get_chain_tip()?.0;
-		foreign::build_coinbase(
+		foreign::build_coinbase_for_height(
 			w,
 			current_height,
 			self.keychain_mask.as_ref(),

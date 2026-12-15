@@ -879,8 +879,8 @@ where
 	Ok(info)
 }
 
-/// Build a coinbase output and insert into wallet
-pub fn build_coinbase<C, K>(
+/// Build a coinbase output for height inserting it into wallet
+pub fn build_coinbase_for_height<C, K>(
 	wallet: &mut WalletBackend<C, K>,
 	current_height: u64,
 	keychain_mask: Option<&SecretKey>,
@@ -899,6 +899,21 @@ where
 		kernel: kern,
 		key_id: block_fees.key_id,
 	})
+}
+
+/// Build a coinbase output and insert into wallet
+pub fn build_coinbase<C, K>(
+	wallet: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	block_fees: &BlockFees,
+	test_mode: bool,
+) -> Result<CbData, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	let current_height = wallet.w2n_client().get_chain_tip()?.0;
+	build_coinbase_for_height(wallet, current_height, keychain_mask, block_fees, test_mode)
 }
 
 //TODO: Split up the output creation and the wallet insertion

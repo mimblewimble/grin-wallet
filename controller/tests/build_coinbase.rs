@@ -126,7 +126,8 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 
 		let mut w_lock = wallet1.lock();
 		let w = w_lock.lc_provider()?.wallet_inst()?;
-		let res = foreign::build_coinbase(w, cur_height, mask1, &bad_height_block, false);
+		let res =
+			foreign::build_coinbase_for_height(w, cur_height, mask1, &bad_height_block, false);
 		assert!(res.is_err());
 		let err = format!(
 			"Invalid block height {}, current node tip is {}",
@@ -147,7 +148,7 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 
 		let mut w_lock = wallet1.lock();
 		let w = w_lock.lc_provider()?.wallet_inst()?;
-		let res = foreign::build_coinbase(w, cur_height, mask1, &bad_key_block, false);
+		let res = foreign::build_coinbase_for_height(w, cur_height, mask1, &bad_key_block, false);
 		assert!(res.is_err());
 		let err = if key_id == &non_coinbase_key {
 			"Output with same key already exists and its not coinbase!"
