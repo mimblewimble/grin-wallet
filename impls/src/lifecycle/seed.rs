@@ -313,7 +313,6 @@ impl EncryptedWalletSeed {
 			Err(_) => return Err(Error::Encryption),
 		};
 		let n = nonce.try_into().map_err(|_| Error::Encryption)?;
-		let ciphertext = util::from_hex(&self.encrypted_seed).map_err(|_| Error::Encryption)?;
 		let password = password.as_bytes();
 
 		for &i in iterations {
@@ -330,12 +329,15 @@ impl EncryptedWalletSeed {
 
 			let opening_key: aead::LessSafeKey = aead::LessSafeKey::new(unbound_key);
 			let aad = aead::Aad::from(&[]);
-			let mut encrypted_seed = ciphertext.clone();
+
+			let mut ciphertext =
+				util::from_hex(&self.encrypted_seed).map_err(|_| Error::Encryption)?;
 			let res = opening_key.open_in_place(
 				aead::Nonce::assume_unique_for_key(n),
 				aad,
-				&mut encrypted_seed,
+				&mut ciphertext,
 			);
+
 			if let Ok(seed) = res {
 				return Ok(WalletSeed::from_bytes(seed));
 			}
@@ -350,6 +352,8 @@ mod tests {
 	use crate::util::ZeroingString;
 	#[test]
 	fn wallet_seed_encrypt() {
+		static_assertions::assert_impl_all!(WalletSeed: ZeroizeOnDrop);
+
 		// Wrong entropy size.
 		let wrong_entropy_size = WalletSeed::init_new(31, false, None).err();
 		assert!(wrong_entropy_size.is_some());
