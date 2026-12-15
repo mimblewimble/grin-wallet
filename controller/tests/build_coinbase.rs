@@ -116,6 +116,8 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 
 	let cur_height = chain.head_header().unwrap().height;
 
+	let outputs_before = api1.retrieve_outputs(mask1, true, true, None)?;
+
 	// Check bad height.
 	for h in [cur_height + 11, cur_height - 1, 0] {
 		let bad_height_block = BlockFees {
@@ -133,6 +135,7 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 			"Invalid block height {}, current node tip is {}",
 			bad_height_block.height, cur_height
 		);
+		println!("{}", err);
 		assert!(res.err().unwrap().to_string().contains(&err));
 	}
 
@@ -156,6 +159,40 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 			"Coinbase output with same key already confirmed!"
 		};
 		assert!(res.err().unwrap().to_string().contains(err));
+	}
+
+	// Check outputs unchanged.
+	let outputs_after = api1.retrieve_outputs(mask1, true, true, None)?;
+	assert_eq!(outputs_after.1, outputs_before.1);
+
+	// Good key block can be rewarded.
+	{
+		let cur_height = chain.head_header().unwrap().height;
+		let good_key = Identifier::from_hex("0300000000000000000000000700000000")?;
+		let good_key_block = BlockFees {
+			fees: 0,
+			key_id: Some(good_key.clone()),
+			height: cur_height,
+		};
+		let mut w_lock = wallet1.lock();
+		let w = w_lock.lc_provider()?.wallet_inst()?;
+		let res = foreign::build_coinbase_for_height(w, cur_height, mask1, &good_key_block, false);
+		assert!(res.is_ok());
+	}
+
+	// Good heights blocks can be rewarded
+	let cur_height = chain.head_header().unwrap().height;
+	for i in [0, 10] {
+		let good_height_block = BlockFees {
+			fees: 0,
+			key_id: None,
+			height: cur_height + i,
+		};
+		let mut w_lock = wallet1.lock();
+		let w = w_lock.lc_provider()?.wallet_inst()?;
+		let res =
+			foreign::build_coinbase_for_height(w, cur_height, mask1, &good_height_block, false);
+		assert!(res.is_ok());
 	}
 
 	// let logging finish
