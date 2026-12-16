@@ -361,7 +361,7 @@ impl fmt::Display for OutputStatus {
 /// Verified against `max_tx_weight()` below.
 const MAX_CONTEXT_SIZE: usize = 4 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone)]
 /// Holds the context for a single aggsig transaction
 pub struct Context {
 	/// Parent key id
@@ -1116,7 +1116,7 @@ mod tests {
 			protocol_ver,
 			DeserializationMode::Full,
 		);
-		assert_eq!(read.unwrap_err(), ser::Error::TooLargeReadErr);
+		assert_eq!(read.err(), Some(ser::Error::TooLargeReadErr));
 
 		let parent = ExtKeychainPath::new(1, 1, 0, 0, 0).to_identifier();
 		let sender_keychain = ExtKeychain::from_random_seed(true).unwrap();

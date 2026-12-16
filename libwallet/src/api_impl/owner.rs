@@ -962,8 +962,8 @@ where
 	// if self-sending, merge contexts
 	if let Ok(c) = context_res {
 		context.payment_proof_derivation_index = c.payment_proof_derivation_index;
-		context.initial_sec_key = c.initial_sec_key;
-		context.initial_sec_nonce = c.initial_sec_nonce;
+		context.initial_sec_key = c.initial_sec_key.clone();
+		context.initial_sec_nonce = c.initial_sec_nonce.clone();
 		context.amount = c.amount;
 		context.output_ids.extend(c.output_ids);
 		context.input_ids.extend(c.input_ids);
