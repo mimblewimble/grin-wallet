@@ -193,7 +193,12 @@ where
 		.map_err(|e| Error::Lifecycle(format!("Error creating wallet seed: {}", e)))?;
 
 		// Set owner permissions for wallet dir.
-		grin_util::file::set_owner_permissions(&data_dir)?;
+		match grin_util::file::set_owner_permissions(&data_dir) {
+			Ok(_) => {}
+			Err(e) => {
+				error!("Can not set owner permission for {}: {}", data_dir_name, e);
+			}
+		}
 
 		info!("Wallet seed file created");
 		let mut wallet: WalletBackend<C, K> =

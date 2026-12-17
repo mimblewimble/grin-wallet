@@ -17,7 +17,6 @@ toml = "0.5"
 toml_edit = "0.22"
 dirs = "2.0"
 lazy_static = "1"
-log = "0.4.33"
 
 ##### Grin Imports
 
