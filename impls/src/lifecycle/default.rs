@@ -398,7 +398,7 @@ mod tests {
 	use crate::keychain::ExtKeychain;
 	use crate::lifecycle::seed::{EncryptedWalletSeed, SEED_FILE};
 	use crate::node_clients::HTTPNodeClient;
-	use std::fs::{File, Permissions};
+	use std::fs::File;
 	use std::io::Write;
 	use std::time::Duration;
 
@@ -411,6 +411,7 @@ mod tests {
 	}
 
 	#[test]
+	#[cfg(unix)]
 	fn owner_permissions() {
 		let test_dir = "test_output/owner_permissions";
 		let _ = fs::remove_dir_all(test_dir);
@@ -424,11 +425,8 @@ mod tests {
 		assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
 		provider.close_wallet(None).unwrap();
 
-		#[cfg(unix)]
-		{
-			use std::os::unix::fs::PermissionsExt;
-			fs::set_permissions(&data_dir, Permissions::from_mode(0o777)).unwrap();
-		}
+		use std::os::unix::fs::PermissionsExt;
+		fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o777)).unwrap();
 		provider.open_wallet(None, password, false, false).unwrap();
 		assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
 	}
