@@ -192,20 +192,23 @@ impl WalletSeed {
 			None => WalletSeed::init_new(entropy_size, test_mode, Some(password.clone()))?,
 		};
 
-		let enc_seed = EncryptedWalletSeed::from_seed(&seed, password)?;
-		let enc_seed_json = serde_json::to_string_pretty(&enc_seed).map_err(|_| Error::Format)?;
-		match grin_util::file::create_private_file(&seed_file_path) {
-			Ok(mut f) => {
-				f.write_all(enc_seed_json.as_bytes())
-					.map_err(|_| Error::IO)?;
-			}
-			Err(e) => {
-				error!(
-					"Can not set owner permission for {}: {}",
-					seed_file_path.display(),
-					e
-				);
-				return Err(Error::IO);
+		if !exists {
+			let enc_seed = EncryptedWalletSeed::from_seed(&seed, password)?;
+			let enc_seed_json =
+				serde_json::to_string_pretty(&enc_seed).map_err(|_| Error::Format)?;
+			match grin_util::file::create_private_file(&seed_file_path) {
+				Ok(mut f) => {
+					f.write_all(enc_seed_json.as_bytes())
+						.map_err(|_| Error::IO)?;
+				}
+				Err(e) => {
+					error!(
+						"Can not set owner permission for {}: {}",
+						seed_file_path.display(),
+						e
+					);
+					return Err(Error::IO);
+				}
 			}
 		}
 		Ok(seed)
