@@ -411,8 +411,8 @@ mod tests {
 	}
 
 	#[test]
-	#[cfg(unix)]
-	fn owner_permissions() {
+	#[cfg(any(unix, windows))]
+	fn owner_permissions() -> std::io::Result<()> {
 		let test_dir = "test_output/owner_permissions";
 		let _ = fs::remove_dir_all(test_dir);
 		global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
@@ -422,13 +422,57 @@ mod tests {
 		provider
 			.create_wallet(None, None, 0, password.clone(), false)
 			.unwrap();
-		assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
 		provider.close_wallet(None).unwrap();
 
-		use std::os::unix::fs::PermissionsExt;
-		fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o777)).unwrap();
-		provider.open_wallet(None, password, false, false).unwrap();
-		assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
+			assert!(grin_util::file::has_owner_permissions(&data_dir.join(SEED_FILE)).unwrap());
+			fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o777))?;
+			provider.open_wallet(None, password, false, false).unwrap();
+			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
+		}
+		#[cfg(windows)]
+		{
+			use windows_permissions::{
+				constants::{AceFlags, SeObjectType::SE_FILE_OBJECT, SecurityInformation},
+				utilities::current_process_sid,
+				wrappers::{
+					ConvertStringSecurityDescriptorToSecurityDescriptor as parse_descriptor,
+					GetNamedSecurityInfo, SetNamedSecurityInfo,
+				},
+			};
+			let user = current_process_sid()?;
+			let info = SecurityInformation::Dacl;
+			let check = |file: &Path, inherited: bool| -> std::io::Result<()> {
+				for (path, count) in [(data_dir.as_path(), 2), (file, 1)] {
+					let sd = GetNamedSecurityInfo(path, SE_FILE_OBJECT, info)?;
+					let acl = sd.dacl().unwrap();
+					assert_eq!(acl.len(), count);
+					for i in 0..count {
+						let ace = acl.get_ace(i).unwrap();
+						assert_eq!(ace.sid(), Some(&*user));
+						if path == file {
+							assert_eq!(ace.flags().contains(AceFlags::Inherited), inherited);
+						}
+					}
+				}
+				Ok(())
+			};
+			check(&data_dir.join(SEED_FILE), false)?;
+
+			// Drop inheritable permissions before reopening
+			let sd = parse_descriptor(&format!("D:(A;;FA;;;{user})"))?;
+			let acl = sd.dacl().unwrap();
+			SetNamedSecurityInfo(&data_dir, SE_FILE_OBJECT, info, None, None, Some(acl), None)?;
+			provider.open_wallet(None, password, false, false).unwrap();
+			let child = data_dir.join("child");
+			File::create(&child)?;
+			check(&child, true)?;
+			fs::remove_file(child)?;
+		}
+		Ok(())
 	}
 
 	#[test]

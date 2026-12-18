@@ -752,6 +752,16 @@ mod tests {
 	}
 
 	#[test]
+	#[cfg(unix)]
+	fn api_secret_permissions() {
+		let dir = tempdir().unwrap();
+		initial_setup_wallet(&ChainTypes::AutomatedTesting, Some(dir.path().into()), true).unwrap();
+		for name in [OWNER_API_SECRET_FILE_NAME, API_SECRET_FILE_NAME] {
+			assert!(grin_util::file::has_owner_permissions(&dir.path().join(name)).unwrap());
+		}
+	}
+
+	#[test]
 	fn save_roundtrip() {
 		let dir = tempdir().unwrap();
 		let path = dir.path().join(WALLET_CONFIG_FILE_NAME);
