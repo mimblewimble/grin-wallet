@@ -18,7 +18,7 @@ export GRIN_OWNER_API_SECRET="$(cat /path/to/.owner_api_secret)"
 
 The sample sends it as the password for the `grin` user. If `api_secret_path` is disabled, the environment variable can be omitted.
 
-Ensure the client connection settings in `src/index.js` match the Owner API address.
+Ensure the client connection settings in `src/index.js` match the Owner API address and `open_wallet` method has right `password` at `main` function.
 
 Then (assuming node.js and npm are installed on the system):
 
