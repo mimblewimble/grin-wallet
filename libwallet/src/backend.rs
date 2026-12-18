@@ -367,6 +367,11 @@ where
 		.map_err(|e| e.into())
 	}
 
+	/// Get output data by id without MMR index.
+	pub(crate) fn get_unindexed(&self, id: &Identifier) -> Result<Option<OutputData>, Error> {
+		Ok(self.db.get_ser(Some(OUTPUT_PREFIX), &id.to_bytes(), None)?)
+	}
+
 	/// Iterate over all output data stored by the backend.
 	pub fn iter(&self) -> Result<impl Iterator<Item = OutputData>, Error> {
 		let protocol_version = self.db.protocol_version();
@@ -782,7 +787,6 @@ where
 	keychain: Option<K>,
 }
 
-#[allow(missing_docs)]
 impl<'a, K> WalletBatch<'a, K>
 where
 	K: Keychain,
@@ -812,6 +816,11 @@ where
 			format!("Key ID: {}", id)
 		})
 		.map_err(|e| e.into())
+	}
+
+	/// Get output data by id without MMR index.
+	pub(crate) fn get_unindexed(&self, id: &Identifier) -> Result<Option<OutputData>, Error> {
+		Ok(self.db.get_ser(Some(OUTPUT_PREFIX), &id.to_bytes(), None)?)
 	}
 
 	/// Iterate over all output data stored by the backend.
