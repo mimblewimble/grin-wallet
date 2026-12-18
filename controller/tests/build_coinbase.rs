@@ -19,7 +19,7 @@ use common::{clean_output_dir, create_wallet_proxy, setup};
 use std::path::PathBuf;
 
 use grin_keychain::Identifier;
-use log::{debug, error};
+use log::error;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
@@ -47,7 +47,6 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 		api1
 	);
 	let mask1 = mask1_i.as_ref();
-	debug!("Mask1: {:?}", mask1);
 	create_wallet_and_add!(
 		client2,
 		wallet2,
@@ -60,7 +59,6 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 		api2
 	);
 	let mask2 = mask2_i.as_ref();
-	debug!("Mask2: {:?}", mask2);
 
 	// Set the wallet proxy listener running
 	thread::spawn(move || {
@@ -135,7 +133,6 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 			"Invalid block height {}, current node tip is {}",
 			bad_height_block.height, cur_height
 		);
-		println!("{}", err);
 		assert!(res.err().unwrap().to_string().contains(&err));
 	}
 
