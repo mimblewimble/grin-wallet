@@ -166,16 +166,21 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 	// Good key block can be rewarded.
 	{
 		let cur_height = chain.head_header().unwrap().height;
-		let good_key = Identifier::from_hex("0300000000000000000000000700000000")?;
-		let good_key_block = BlockFees {
+		let mut good_key_block = BlockFees {
 			fees: 0,
-			key_id: Some(good_key.clone()),
+			key_id: None,
 			height: cur_height,
 		};
 		let mut w_lock = wallet1.lock();
 		let w = w_lock.lc_provider()?.wallet_inst()?;
 		let res = foreign::build_coinbase_for_height(w, cur_height, mask1, &good_key_block, false);
-		assert!(res.is_ok());
+		let good_key = res?.key_id.expect("expected a coinbase key");
+		let output_count = w.iter()?.count();
+
+		good_key_block.key_id = Some(good_key);
+		let res = foreign::build_coinbase_for_height(w, cur_height, mask1, &good_key_block, false);
+		assert_eq!(res?.key_id, good_key_block.key_id);
+		assert_eq!(w.iter()?.count(), output_count);
 	}
 
 	// Good heights blocks can be rewarded
