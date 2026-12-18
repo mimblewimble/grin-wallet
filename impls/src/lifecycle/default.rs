@@ -253,6 +253,8 @@ where
 		let wallet_seed = WalletSeed::from_file(data_dir_name, password).map_err(|_| {
 			Error::Lifecycle("Error opening wallet (is password correct?)".to_owned())
 		})?;
+		#[cfg(unix)]
+		set_wallet_permissions(&data_dir.join(config::SEED_FILE));
 		if wallet_seed.is_empty() {
 			warn!("This wallet has an empty seed and its funds are unsafe. Move them to a new wallet.");
 		}
@@ -425,11 +427,14 @@ mod tests {
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::PermissionsExt;
+			let seed = data_dir.join(SEED_FILE);
 			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
-			assert!(grin_util::file::has_owner_permissions(&data_dir.join(SEED_FILE)).unwrap());
+			assert!(grin_util::file::has_owner_permissions(&seed).unwrap());
 			fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o777))?;
+			fs::set_permissions(&seed, fs::Permissions::from_mode(0o644))?;
 			provider.open_wallet(None, password, false, false).unwrap();
 			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
+			assert_eq!(fs::metadata(seed)?.permissions().mode() & 0o777, 0o600);
 		}
 		#[cfg(windows)]
 		{
