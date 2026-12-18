@@ -1038,6 +1038,12 @@ where
 	/// equaling the amount + fees, as well as perform round 1 and 2 of signature
 	/// creation.
 	///
+	/// Invoice expiry is checked when paying
+	///
+	/// New payments use only the payer's TTL for automatic cancellation
+	///
+	/// Payments created before the upgrade may inherit the invoice TTL at lock time
+	///
 	/// Callers should note that no prompting of the user will be done by this function
 	/// it is up to the caller to present the request for payment to the user
 	/// and verify that payment should go ahead.
@@ -1185,15 +1191,12 @@ where
 	/// # Arguments
 	/// * `keychain_mask` - Wallet secret mask to XOR against the stored wallet seed before using, if
 	///   being used.
-	/// * `slate` - The transaction [`Slate`](../grin_wallet_libwallet/slate/struct.Slate.html). All
-	/// * `participant_id` - The participant id, generally 0 for the party putting in funds, 1 for the
-	///   party receiving.
-	///   elements in the `input` vector of the `tx` field that are found in the wallet's currently
-	///   active account will be set to status `Locked`
+	/// * `slate` - The transaction [`Slate`](../grin_wallet_libwallet/slate/struct.Slate.html) to lock
 	///
 	/// # Returns
 	/// * Ok(()) if successful
-	/// * or [`libwallet::Error`](../grin_wallet_libwallet/struct.Error.html) if an error is encountered.
+	/// * `TransactionExpired` if the context exists but the TTL has expired
+	/// * Missing context error if refresh removed the expired payer context
 	///
 	/// # Example
 	/// Set up as in [`new`](struct.Owner.html#method.new) method above.
@@ -1240,6 +1243,8 @@ where
 	/// Note that this function DOES NOT POST the transaction to a node
 	/// for validation. This is done in separately via the
 	/// [`post_tx`](struct.Owner.html#method.post_tx) function.
+	///
+	/// Any TTL, including one set by the other wallet, requires a live node
 	///
 	/// This function also stores the final transaction in the user's wallet files for retrieval
 	/// via the [`get_stored_tx`](struct.Owner.html#method.get_stored_tx) function.

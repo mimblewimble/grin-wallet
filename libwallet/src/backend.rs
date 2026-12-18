@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use byteorder::{BigEndian, WriteBytesExt};
+use std::collections::HashMap;
 use std::fs;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -449,6 +450,24 @@ where
 		Ok(SlatepackAddressIndex(index))
 	}
 
+	// Skip the account counter key
+	pub(crate) fn expired_slatepack_indices(
+		&mut self,
+	) -> Result<Vec<SlatepackAddressIndex>, Error> {
+		let parent = self.parent_key_id().to_bytes();
+		let mut indices = Vec::new();
+		for item in self.db.iter(Some(TX_ADDRESS_INDEX_PREFIX), |key, _| {
+			Ok(key
+				.strip_prefix(&parent[..])
+				.and_then(|bytes| bytes.try_into().ok()))
+		})? {
+			if let Some(bytes) = item? {
+				indices.push(SlatepackAddressIndex(u32::from_be_bytes(bytes)));
+			}
+		}
+		Ok(indices)
+	}
+
 	/// Iterator over private tx contexts.
 	pub fn private_context_iter(
 		&self,
@@ -524,6 +543,19 @@ where
 			batch.commit()?;
 		}
 		Ok(())
+	}
+
+	pub(crate) fn delete_unlogged_context(
+		&mut self,
+		id: Uuid,
+		context: &Context,
+	) -> Result<(), Error> {
+		let mut batch = self.batch_no_mask()?;
+		let key = to_key_u64(id.as_bytes(), 0);
+		let index = context.payment_proof_derivation_index;
+		let candidate = (key, context.parent_key_id.clone(), index);
+		batch.delete_unlogged_contexts(HashMap::from([(id, candidate)]))?;
+		batch.commit()
 	}
 
 	pub(crate) fn has_context(&self, slate_id: &Uuid) -> Result<bool, Error> {
@@ -736,6 +768,8 @@ where
 		Ok(status)
 	}
 }
+
+type ContextCleanup = HashMap<Uuid, (Vec<u8>, Identifier, Option<SlatepackAddressIndex>)>;
 
 /// An atomic batch in which all changes can be committed all at once or
 /// discarded on error.
@@ -955,6 +989,107 @@ where
 			.map_err(|e| e.into())
 	}
 
+	pub(crate) fn cancel_received_context(
+		&mut self,
+		id: Uuid,
+		entries: &[TxLogEntry],
+	) -> Result<(), Error> {
+		let key = to_key_u64(id.as_bytes(), 0);
+		let ctx = match self
+			.db
+			.get_ser::<Context>(Some(PRIVATE_TX_CONTEXT_PREFIX), &key, None)
+		{
+			Ok(Some(ctx)) => ctx,
+			Ok(None) => return Ok(()),
+			Err(grin_store::Error::SerErr(err)) => {
+				warn!("Keeping unreadable private transaction context {id}: {err}");
+				return Ok(());
+			}
+			Err(err) => return Err(err.into()),
+		};
+		let index = ctx.payment_proof_derivation_index;
+		if !entries
+			.iter()
+			.any(|tx| tx.parent_key_id == ctx.parent_key_id && tx.address_index == index)
+		{
+			self.save_slatepack_index(&ctx.parent_key_id, index)?;
+		}
+		self.delete_private_context(id.as_bytes())
+	}
+
+	fn save_slatepack_index(
+		&mut self,
+		parent: &Identifier,
+		index: Option<SlatepackAddressIndex>,
+	) -> Result<(), Error> {
+		if let Some(index) = index {
+			let mut address_key = parent.to_bytes().to_vec();
+			address_key.extend_from_slice(&index.value().to_be_bytes());
+			self.db
+				.put(Some(TX_ADDRESS_INDEX_PREFIX), &address_key, &[])?;
+		}
+		Ok(())
+	}
+
+	/// Delete expired contexts without a tx log
+	pub(crate) fn delete_expired_private_contexts(&mut self, height: u64) -> Result<(), Error> {
+		let version = self.db.protocol_version();
+		let mut expired = HashMap::new();
+		for item in self
+			.db
+			.iter(Some(PRIVATE_TX_CONTEXT_PREFIX), |key, mut bytes| {
+				let context: Result<Context, _> =
+					ser::deserialize(&mut bytes, version, ser::DeserializationMode::default());
+				Ok((key.to_vec(), context))
+			})? {
+			let (key, context) = item?;
+			let id = match uuid_from_context_key(&key) {
+				Some(id) => id,
+				None => {
+					warn!("Skipping invalid private transaction context key");
+					continue;
+				}
+			};
+			match context {
+				Ok(context)
+					if context
+						.ttl_cutoff_height
+						.is_some_and(|cutoff| cutoff != 0 && height >= cutoff) =>
+				{
+					let index = context.payment_proof_derivation_index;
+					expired.insert(id, (key, context.parent_key_id, index));
+				}
+				Err(err) => warn!("Skipping unreadable private transaction context {id}: {err}"),
+				_ => {}
+			}
+		}
+		self.delete_unlogged_contexts(expired)
+	}
+
+	// Unfinished self-sends need their context until cancellation
+	fn delete_unlogged_contexts(&mut self, mut candidates: ContextCleanup) -> Result<(), Error> {
+		if candidates.is_empty() {
+			return Ok(());
+		}
+		for entry in self.tx_log_iter()? {
+			let Ok(entry) = entry else {
+				warn!("Skipping context cleanup: unreadable transaction log entry");
+				return Ok(());
+			};
+			if let Some(id) = entry.tx_slate_id {
+				candidates.remove(&id);
+				if candidates.is_empty() {
+					return Ok(());
+				}
+			}
+		}
+		for (key, parent, index) in candidates.into_values() {
+			self.save_slatepack_index(&parent, index)?;
+			self.db.delete(Some(PRIVATE_TX_CONTEXT_PREFIX), &key)?;
+		}
+		Ok(())
+	}
+
 	/// Write the wallet data to backend file.
 	pub fn commit(self) -> Result<(), Error> {
 		self.db.commit()?;
@@ -967,4 +1102,46 @@ fn to_key_u64<K: AsRef<[u8]>>(k: K, val: u64) -> Vec<u8> {
 	let mut res = k.as_ref().to_vec();
 	res.write_u64::<BigEndian>(val).unwrap();
 	res
+}
+
+/// Read the slate ID from a context key
+fn uuid_from_context_key(key: &[u8]) -> Option<Uuid> {
+	Uuid::from_slice(key.get(..16)?).ok()
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+	use grin_core::global;
+
+	#[test]
+	fn cancel_keeps_unreadable_context() -> Result<(), Error> {
+		global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
+		let id = Uuid::new_v4();
+		let dir = std::env::temp_dir().join(id.to_string());
+		let path = dir.to_str().unwrap();
+		let store = Store::new(path, None, None, DB_PREFIXES.to_vec(), None, None)?;
+		let key = to_key_u64(id.as_bytes(), 0);
+		let prefix = Some(PRIVATE_TX_CONTEXT_PREFIX);
+		let mut batch = WalletBatch::<ExtKeychain> {
+			db: store.batch()?,
+			keychain: None,
+		};
+		batch.db.put(prefix, &key, &[0])?;
+		batch.cancel_received_context(id, &[])?;
+		batch.delete_expired_private_contexts(1)?;
+		batch.commit()?;
+		assert!(store.exists(prefix, &key)?);
+		drop(store);
+		fs::remove_dir_all(dir)?;
+		Ok(())
+	}
+
+	#[test]
+	fn extract_uuid_from_key() {
+		let original = Uuid::new_v4();
+		let key = to_key_u64(original.as_bytes(), 1);
+		let uuid = uuid_from_context_key(&key).unwrap();
+		assert_eq!(original, uuid);
+	}
 }
