@@ -938,14 +938,14 @@ where
 	}
 
 	let lock_height = height + global::coinbase_maturity();
-	let key_id = block_fees.key_id();
 	let parent_key_id = wallet.parent_key_id();
-
-	let key_id = match key_id {
-		Some(key_id) => match keys::retrieve_existing_key(wallet, key_id, None) {
-			Ok(k) => k.0,
-			Err(_) => keys::next_available_key(wallet, keychain_mask)?,
-		},
+	let reusable = |out: &OutputData| out.is_coinbase && out.status == OutputStatus::Unconfirmed;
+	let existing = match block_fees.key_id() {
+		Some(id) => wallet.get_unindexed(&id)?,
+		None => None,
+	};
+	let key_id = match existing.filter(reusable) {
+		Some(out) => out.key_id,
 		None => keys::next_available_key(wallet, keychain_mask)?,
 	};
 
@@ -955,24 +955,11 @@ where
 		let commit = wallet.calc_commit_for_cache(keychain_mask, amount, &key_id)?;
 		let mut batch = wallet.batch(keychain_mask)?;
 
-		match batch.get(&key_id, &None) {
-			Ok(existing) => {
-				if !existing.is_coinbase {
-					return Err(Error::ReceiveCoinbase(
-						"Output with same key already exists and its not coinbase!".to_string(),
-					));
-				}
-				if existing.status != OutputStatus::Unconfirmed {
-					return Err(Error::ReceiveCoinbase(
-						"Coinbase output with same key already confirmed!".to_string(),
-					));
-				}
-			}
-			Err(e) => {
-				if !matches!(e, Error::BackendRecordNotFound { .. }) {
-					return Err(Error::Backend(e.to_string()));
-				}
-			}
+		let existing = batch.get_unindexed(&key_id)?;
+		if existing.is_some_and(|out| !reusable(&out)) {
+			return Err(Error::ReceiveCoinbase(
+				"Key already in use by another output".to_string(),
+			));
 		}
 
 		batch.save(OutputData {

@@ -152,18 +152,16 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 		let mut w_lock = wallet1.lock();
 		let w = w_lock.lc_provider()?.wallet_inst()?;
 		let res = foreign::build_coinbase_for_height(w, cur_height, mask1, &bad_key_block, false);
-		assert!(res.is_err());
-		let err = if key_id == &non_coinbase_key {
-			"Output with same key already exists and its not coinbase!"
-		} else {
-			"Coinbase output with same key already confirmed!"
-		};
-		assert!(res.err().unwrap().to_string().contains(err));
+		let new_key_id = res?.key_id.expect("expected a new coinbase key");
+		assert_ne!(new_key_id, *key_id);
 	}
 
 	// Check outputs unchanged.
-	let outputs_after = api1.retrieve_outputs(mask1, true, true, None)?;
-	assert_eq!(outputs_after.1, outputs_before.1);
+	let outputs_after = api1.retrieve_outputs(mask1, true, false, None)?;
+	assert_eq!(outputs_after.1.len(), outputs_before.1.len() + 2);
+	for output in &outputs_before.1 {
+		assert!(outputs_after.1.contains(output));
+	}
 
 	// Good key block can be rewarded.
 	{
