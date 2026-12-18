@@ -254,16 +254,25 @@ pub fn config_file_exists(path: &str) -> bool {
 	path.exists()
 }
 
+fn api_secret_error(path: &Path, error: grin_config::ConfigError) -> ConfigError {
+	let grin_config::ConfigError::FileIOError(_, msg) = error else {
+		return error.into();
+	};
+	ConfigError::FileIOError(path.display().to_string(), msg)
+}
+
 // Keep the wallet API compatible
 /// Create a new API secret file
 #[allow(clippy::ptr_arg)]
 pub fn init_api_secret(api_secret_path: &PathBuf) -> Result<(), ConfigError> {
-	grin_config::config::init_api_secret(api_secret_path).map_err(Into::into)
+	grin_config::config::init_api_secret(api_secret_path)
+		.map_err(|e| api_secret_error(api_secret_path, e))
 }
 
 /// Check an existing API secret file
 pub fn check_api_secret(api_secret_path: &PathBuf) -> Result<(), ConfigError> {
-	grin_config::config::check_api_secret(api_secret_path).map_err(Into::into)
+	grin_config::config::check_api_secret(api_secret_path)
+		.map_err(|e| api_secret_error(api_secret_path, e))
 }
 
 /// Check that the api secret file exists and is valid
@@ -283,6 +292,18 @@ fn check_api_secret_file(
 	} else {
 		check_api_secret(&api_secret_path)
 	}
+}
+
+/// Reject an empty seed file
+pub fn check_for_empty_seed(data_dir: &Path) -> Result<(), ConfigError> {
+	let seed = data_dir.join(SEED_FILE);
+	if seed.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+		return Err(ConfigError::FileIOError(
+			seed.display().to_string(),
+			"Wallet seed file is empty. Check your backup or recovery phrase for".into(),
+		));
+	}
+	Ok(())
 }
 
 /// Initial wallet setup does the following
@@ -336,13 +357,7 @@ pub fn initial_setup_wallet(
 	let mut data_dir = wallet_path.clone();
 	data_dir.push(GRIN_WALLET_DIR);
 	if create_path && data_dir.exists() {
-		let seed = data_dir.join(SEED_FILE);
-		if seed.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
-			return Err(ConfigError::SerializationError(format!(
-				"Wallet seed file is empty at {}. Check your backup or recovery phrase.",
-				seed.display()
-			)));
-		}
+		check_for_empty_seed(&data_dir)?;
 		return Err(ConfigError::SerializationError(format!(
 			"Wallet data already exists at {}. Please back up your wallet data before making changes, or choose another directory for a new wallet",
 			data_dir.display()
@@ -763,10 +778,15 @@ mod tests {
 	}
 
 	#[test]
-	#[cfg(unix)]
-	fn api_secret_permissions() {
+	fn api_secrets() {
 		let dir = tempdir().unwrap();
+		let path = dir.path().join(API_SECRET_FILE_NAME);
+		let missing = check_api_secret(&path).unwrap_err();
 		initial_setup_wallet(&ChainTypes::AutomatedTesting, Some(dir.path().into()), true).unwrap();
+		for error in [missing, init_api_secret(&path).unwrap_err()] {
+			assert_eq!(error.to_string().matches(path.to_str().unwrap()).count(), 1);
+		}
+		#[cfg(unix)]
 		for name in [OWNER_API_SECRET_FILE_NAME, API_SECRET_FILE_NAME] {
 			assert!(grin_util::file::has_owner_permissions(&dir.path().join(name)).unwrap());
 		}

@@ -183,6 +183,7 @@ where
 		data_dir.push(GRIN_WALLET_DIR);
 		let data_dir_name = data_dir.to_str().unwrap();
 		if !test_mode && WalletSeed::seed_file_exists(data_dir_name) {
+			config::check_for_empty_seed(&data_dir)?;
 			let msg = format!("Wallet seed already exists at: {}", data_dir_name);
 			return Err(Error::WalletSeedExists(msg));
 		}
@@ -233,6 +234,7 @@ where
 		if !WalletSeed::seed_file_exists(data_dir_name) {
 			return Err(Error::WalletSeedDoesntExist);
 		}
+		config::check_for_empty_seed(&data_dir)?;
 
 		set_wallet_permissions(&data_dir);
 
@@ -480,6 +482,18 @@ mod tests {
 			.unwrap_err();
 		assert_eq!(error, Error::WalletSeedDoesntExist);
 		assert!(!data_dir.exists());
+
+		fs::create_dir_all(&data_dir).unwrap();
+		let seed = data_dir.join(SEED_FILE);
+		File::create(&seed).unwrap();
+		let password = ZeroingString::from("test");
+		let create = provider.create_wallet(None, None, 0, password.clone(), false);
+		let open = provider.open_wallet(None, password, false, false);
+		for error in [create.unwrap_err(), open.unwrap_err()] {
+			assert!(error.to_string().contains("Wallet seed file is empty"));
+		}
+		assert_eq!(fs::metadata(seed).unwrap().len(), 0);
+		fs::remove_dir_all(test_dir).unwrap();
 	}
 
 	#[test]
