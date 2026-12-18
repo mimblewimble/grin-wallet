@@ -931,10 +931,12 @@ where
 {
 	let height = block_fees.height;
 	if height == 0 || height > current_height + 10 || height < current_height {
-		return Err(Error::ReceiveCoinbase(format!(
+		let err = Error::ReceiveCoinbase(format!(
 			"Invalid block height {}, current node tip is {}",
 			height, current_height
-		)));
+		));
+		warn!("{}", err);
+		return Err(err);
 	}
 
 	let lock_height = height + global::coinbase_maturity();
