@@ -163,11 +163,9 @@ where
 		let mut api_secret_path = PathBuf::from(&self.data_dir);
 		api_secret_path.push(PathBuf::from(config::API_SECRET_FILE_NAME));
 		if !api_secret_path.exists() {
-			grin_config::config::init_api_secret(&api_secret_path)
-				.map_err(|e| Error::IO(format!("{}", e)))?;
+			config::init_api_secret(&api_secret_path)?;
 		} else {
-			grin_config::config::check_api_secret(&api_secret_path)
-				.map_err(|e| Error::IO(format!("{}", e)))?;
+			config::check_api_secret(&api_secret_path)?;
 		}
 
 		Ok(())

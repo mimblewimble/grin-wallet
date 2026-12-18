@@ -2753,7 +2753,6 @@ dependencies = [
  "futures 0.3.34",
  "grin_api",
  "grin_chain",
- "grin_config",
  "grin_core",
  "grin_keychain",
  "grin_tor",

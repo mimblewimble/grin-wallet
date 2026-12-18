@@ -254,6 +254,18 @@ pub fn config_file_exists(path: &str) -> bool {
 	path.exists()
 }
 
+// Keep the wallet API compatible
+/// Create a new API secret file
+#[allow(clippy::ptr_arg)]
+pub fn init_api_secret(api_secret_path: &PathBuf) -> Result<(), ConfigError> {
+	grin_config::config::init_api_secret(api_secret_path).map_err(Into::into)
+}
+
+/// Check an existing API secret file
+pub fn check_api_secret(api_secret_path: &PathBuf) -> Result<(), ConfigError> {
+	grin_config::config::check_api_secret(api_secret_path).map_err(Into::into)
+}
+
 /// Check that the api secret file exists and is valid
 fn check_api_secret_file(
 	chain_type: &global::ChainTypes,
@@ -267,11 +279,10 @@ fn check_api_secret_file(
 	let mut api_secret_path = grin_path;
 	api_secret_path.push(file_name);
 	if !api_secret_path.exists() {
-		grin_config::config::init_api_secret(&api_secret_path)?;
+		init_api_secret(&api_secret_path)
 	} else {
-		grin_config::config::check_api_secret(&api_secret_path)?;
+		check_api_secret(&api_secret_path)
 	}
-	Ok(())
 }
 
 /// Initial wallet setup does the following
