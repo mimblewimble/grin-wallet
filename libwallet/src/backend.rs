@@ -366,6 +366,7 @@ where
 		.map_err(|e| e.into())
 	}
 
+	/// Get output data by id without MMR index.
 	pub(crate) fn get_unindexed(&self, id: &Identifier) -> Result<Option<OutputData>, Error> {
 		Ok(self.db.get_ser(Some(OUTPUT_PREFIX), &id.to_bytes(), None)?)
 	}
@@ -752,7 +753,6 @@ where
 	keychain: Option<K>,
 }
 
-#[allow(missing_docs)]
 impl<'a, K> WalletBatch<'a, K>
 where
 	K: Keychain,
@@ -784,6 +784,7 @@ where
 		.map_err(|e| e.into())
 	}
 
+	/// Get output data by id without MMR index.
 	pub(crate) fn get_unindexed(&self, id: &Identifier) -> Result<Option<OutputData>, Error> {
 		Ok(self.db.get_ser(Some(OUTPUT_PREFIX), &id.to_bytes(), None)?)
 	}
