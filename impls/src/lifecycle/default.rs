@@ -182,7 +182,8 @@ where
 		let mut data_dir = PathBuf::from(&self.data_dir);
 		data_dir.push(GRIN_WALLET_DIR);
 		let data_dir_name = data_dir.to_str().unwrap();
-		if !test_mode && WalletSeed::seed_file_exists(data_dir_name) {
+		let seed_exists = WalletSeed::seed_file_exists(data_dir_name);
+		if !test_mode && seed_exists {
 			config::check_for_empty_seed(&data_dir)?;
 			let msg = format!("Wallet seed already exists at: {}", data_dir_name);
 			return Err(Error::WalletSeedExists(msg));
@@ -198,6 +199,9 @@ where
 		.map_err(|e| Error::Lifecycle(format!("Error creating wallet seed: {}", e)))?;
 
 		set_wallet_permissions(&data_dir);
+		if seed_exists {
+			return Ok(());
+		}
 
 		info!("Wallet seed file created");
 		let mut wallet: WalletBackend<C, K> =
@@ -507,9 +511,18 @@ mod tests {
 		provider
 			.create_wallet(None, None, 0, password.clone(), false)
 			.unwrap();
-		let mnemonic = provider.get_mnemonic(None, password).unwrap();
+		let mnemonic = provider.get_mnemonic(None, password.clone()).unwrap();
 
 		assert_eq!(mnemonic.split_whitespace().count(), 24);
+		provider
+			.create_wallet(None, Some(mnemonic), 0, password.clone(), true)
+			.unwrap();
+		provider.open_wallet(None, password, false, false).unwrap();
+		assert!(matches!(
+			provider.wallet_inst().unwrap().init_status().unwrap(),
+			WalletInitStatus::InitNoScanning
+		));
+		provider.close_wallet(None).unwrap();
 		fs::remove_dir_all(test_dir).unwrap();
 	}
 
