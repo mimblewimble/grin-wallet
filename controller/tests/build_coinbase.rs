@@ -18,7 +18,6 @@ mod common;
 use common::{clean_output_dir, create_wallet_proxy, setup};
 use std::path::PathBuf;
 
-use grin_keychain::Identifier;
 use log::error;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -27,6 +26,7 @@ use std::time::Duration;
 use grin_wallet_impls::test_framework;
 use grin_wallet_impls::test_framework::LocalWalletClient;
 use grin_wallet_libwallet::api_impl::foreign;
+use grin_wallet_libwallet::OutputStatus::{Locked, Unconfirmed, Unspent};
 use grin_wallet_libwallet::{BlockFees, InitTxArgs};
 
 fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_libwallet::Error> {
@@ -70,14 +70,14 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 	let reward = grin_core::consensus::REWARD;
 
 	// Start off with a few blocks
-	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 5, false);
+	test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 5, false)?;
 
 	// Check wallet 1 balance
 	let (_, wallet1_info) = api1.retrieve_summary_info(mask1, true, 1)?;
 	assert_eq!(wallet1_info.amount_currently_spendable, reward * 2);
 
 	// Send from wallet 1 to wallet 2
-	{
+	let slate = {
 		let args = InitTxArgs {
 			src_acct_name: None,
 			amount: reward,
@@ -100,17 +100,8 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 		)?;
 
 		api1.tx_lock_outputs(mask1, &slate)?;
-		slate = api1.finalize_tx(mask1, &slate)?;
-
-		api1.post_tx(mask1, &slate, false)?;
-
-		// Check wallet 2 balance
-		let (_, wallet2_info) = api2.retrieve_summary_info(mask2, true, 1)?;
-		assert_eq!(wallet2_info.amount_currently_spendable, reward);
-
-		// Mine few blocks
-		let _ = test_framework::award_blocks_to_wallet(&chain, wallet2.clone(), mask2, 5, false);
-	}
+		api1.finalize_tx(mask1, &slate)?
+	};
 
 	let cur_height = chain.head_header().unwrap().height;
 
@@ -137,9 +128,14 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 	}
 
 	// Check bad key.
-	let confirmed_key = Identifier::from_hex("0300000000000000000000000100000000")?;
-	let non_coinbase_key = Identifier::from_hex("0300000000000000000000000500000000")?;
-	for key_id in [&confirmed_key, &non_coinbase_key] {
+	for (coinbase, status) in [(true, Unspent), (true, Locked), (false, Unconfirmed)] {
+		let output = outputs_before
+			.1
+			.iter()
+			.map(|o| &o.output)
+			.find(|o| o.mmr_index.is_none() && o.is_coinbase == coinbase && o.status == status)
+			.expect("missing test output");
+		let key_id = &output.key_id;
 		let bad_key_block = BlockFees {
 			fees: 0,
 			key_id: Some(key_id.clone()),
@@ -155,10 +151,19 @@ fn build_coinbase_test_impl(test_dir: &'static str) -> Result<(), grin_wallet_li
 
 	// Check outputs unchanged.
 	let outputs_after = api1.retrieve_outputs(mask1, true, false, None)?;
-	assert_eq!(outputs_after.1.len(), outputs_before.1.len() + 2);
+	assert_eq!(outputs_after.1.len(), outputs_before.1.len() + 3);
 	for output in &outputs_before.1 {
 		assert!(outputs_after.1.contains(output));
 	}
+
+	api1.post_tx(mask1, &slate, false)?;
+
+	// Check wallet 2 balance
+	let (_, wallet2_info) = api2.retrieve_summary_info(mask2, true, 1)?;
+	assert_eq!(wallet2_info.amount_currently_spendable, reward);
+
+	// Mine few blocks
+	test_framework::award_blocks_to_wallet(&chain, wallet2.clone(), mask2, 5, false)?;
 
 	// Good key block can be rewarded.
 	{
