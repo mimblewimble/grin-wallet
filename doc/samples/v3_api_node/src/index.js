@@ -8,11 +8,14 @@
 const jayson = require('jayson/promise');
 const crypto = require('crypto');
 
+const CONNECTION_TIMEOUT = 10000;
+
 const ownerApiSecret = process.env.GRIN_OWNER_API_SECRET;
 const clientOptions = {
 	hostname: 'localhost',
 	port: 3420,
 	path: '/v3/owner',
+	timeout: CONNECTION_TIMEOUT
 };
 
 if (ownerApiSecret) {
@@ -112,8 +115,13 @@ async function main() {
 		"password": "",
 	}).send(shared_key);
 
-	let token = JSON.parse(response).result;
+	let resp = JSON.parse(response);
+	if (resp.error) {
+		console.log(resp);
+		return;
+	}
 
+	let token = JSON.parse(response).result["Ok"];
 	let iterations = 1;
 
 	for (i=0; i<iterations*2; i+=2)  {
@@ -124,7 +132,7 @@ async function main() {
 		}).send(shared_key)
 
 		console.log("Info Response: ", info_response);
-		await sleep(2000)
+		await sleep(CONNECTION_TIMEOUT)
 
 		let txs_response = await new JSONRequestEncrypted(i+1, 'retrieve_txs', {
 			"token": token,
@@ -134,11 +142,9 @@ async function main() {
 		}).send(shared_key)
 
 		console.log("Txs Response: ", txs_response);
-		await sleep(2000)
+		await sleep(CONNECTION_TIMEOUT)
 	}
 }
 
-
-
-main();
+main().then(_ => {});
 
