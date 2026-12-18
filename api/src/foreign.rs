@@ -214,7 +214,7 @@ where
 	}
 
 	/// Builds a new unconfirmed coinbase output in the wallet, generally for inclusion in a
-	/// potential new block's coinbase output during mining. It requires live node to get current height.
+	/// potential new block's coinbase output during mining. Requires a live node to get the chain tip.
 	///
 	/// All potential coinbase outputs are created as 'Unconfirmed' with the coinbase flag set.
 	/// If a potential coinbase output is found on the chain after a wallet update, it status
@@ -230,11 +230,9 @@ where
 	/// `fees` - should contain the sum of all transaction fees included in the potential
 	/// block
 	///
-	/// `height` - should contain the block height being mined
+	/// `height` - nonzero block height in `tip..=tip + 10`
 	///
-	/// `key_id` - can optionally contain the corresponding keychain ID in the wallet to use
-	/// to create the output's blinding factor. If this is not provided, the next available key
-	/// id will be assigned
+	/// `key_id` - reuse an unconfirmed coinbase key or assign the next available one
 	///
 	/// # Returns
 	/// * `Ok`([`cb_data`](../grin_wallet_libwallet/api_impl/types/struct.CbData.html)`)` if successful. This
@@ -248,9 +246,10 @@ where
 	///
 	/// let mut api_foreign = Foreign::new(wallet.clone(), std::path::PathBuf::from("grin-wallet.toml"), None, None, false);
 	///
+	/// let tip = 4;
 	/// let block_fees = BlockFees {
 	///     fees: 800000,
-	///     height: 234323,
+	///     height: tip + 1,
 	///     key_id: None,
 	/// };
 	/// // Build a new coinbase output
@@ -272,10 +271,8 @@ where
 				None,
 			)?;
 		}
-		let current_height = w.w2n_client().get_chain_tip()?.0;
-		foreign::build_coinbase_for_height(
+		foreign::build_coinbase(
 			w,
-			current_height,
 			self.keychain_mask.as_ref(),
 			block_fees,
 			self.doctest_mode,

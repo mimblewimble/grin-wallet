@@ -40,7 +40,7 @@ pub fn check_version() -> VersionInfo {
 	}
 }
 
-/// Build a coinbase transaction for height
+/// Build a coinbase transaction using `current_height` as the chain tip.
 pub fn build_coinbase_for_height<C, K>(
 	w: &mut WalletBackend<C, K>,
 	current_height: u64,

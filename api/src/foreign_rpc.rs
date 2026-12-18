@@ -80,7 +80,7 @@ pub trait ForeignRpc {
 		"params": [
 			{
 				"fees": 0,
-				"height": 4,
+				"height": 5,
 				"key_id": null
 			}
 		]
