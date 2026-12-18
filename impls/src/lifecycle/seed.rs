@@ -26,7 +26,7 @@ use crate::keychain::{mnemonic, Keychain};
 use crate::util::{self, ToHex};
 use crate::Error;
 
-pub const SEED_FILE: &str = "wallet.seed";
+pub use crate::config::config::SEED_FILE;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WalletSeed(Vec<u8>);

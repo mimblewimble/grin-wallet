@@ -66,6 +66,8 @@ const WALLET_LOG_FILE_NAME: &str = "grin-wallet.log";
 pub const GRIN_HOME: &str = ".grin";
 /// Wallet data directory
 pub const GRIN_WALLET_DIR: &str = "wallet_data";
+/// Wallet seed file name
+pub const SEED_FILE: &str = "wallet.seed";
 /// Node API secret
 pub const API_SECRET_FILE_NAME: &str = ".foreign_api_secret";
 /// Owner API secret
@@ -323,6 +325,13 @@ pub fn initial_setup_wallet(
 	let mut data_dir = wallet_path.clone();
 	data_dir.push(GRIN_WALLET_DIR);
 	if create_path && data_dir.exists() {
+		let seed = data_dir.join(SEED_FILE);
+		if seed.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+			return Err(ConfigError::SerializationError(format!(
+				"Wallet seed file is empty at {}. Check your backup or recovery phrase.",
+				seed.display()
+			)));
+		}
 		return Err(ConfigError::SerializationError(format!(
 			"Wallet data already exists at {}. Please back up your wallet data before making changes, or choose another directory for a new wallet",
 			data_dir.display()
@@ -718,16 +727,13 @@ mod tests {
 		let data = dir.path().join(GRIN_WALLET_DIR);
 		let config = dir.path().join(WALLET_CONFIG_FILE_NAME);
 		fs::create_dir(&data).unwrap();
+		let init =
+			|| initial_setup_wallet(&ChainTypes::AutomatedTesting, Some(dir.path().into()), true);
 		for exists in [false, true] {
 			if exists {
 				fs::write(&config, "unchanged").unwrap();
 			}
-			let error = initial_setup_wallet(
-				&ChainTypes::AutomatedTesting,
-				Some(dir.path().to_path_buf()),
-				true,
-			)
-			.unwrap_err();
+			let error = init().unwrap_err();
 			assert!(error
 				.to_string()
 				.contains("Please back up your wallet data"));
@@ -737,6 +743,12 @@ mod tests {
 			}
 			assert!(data.is_dir());
 		}
+
+		let seed = data.join(SEED_FILE);
+		File::create(&seed).unwrap();
+		let error = init().unwrap_err();
+		assert!(error.to_string().contains("Wallet seed file is empty"));
+		assert_eq!(fs::metadata(seed).unwrap().len(), 0);
 	}
 
 	#[test]
