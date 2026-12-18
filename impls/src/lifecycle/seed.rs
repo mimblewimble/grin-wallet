@@ -203,7 +203,7 @@ impl WalletSeed {
 			}
 			Err(e) => {
 				error!(
-					"Can not set owner permission for {}: {}",
+					"Cannot create wallet seed file at {}: {}",
 					seed_file_path.display(),
 					e
 				);

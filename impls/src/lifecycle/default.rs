@@ -27,7 +27,13 @@ use crate::util::ZeroingString;
 use grin_util::logger::LoggingConfig;
 use grin_wallet_config::config::reload_global_config;
 use std::fs;
-use std::path::{PathBuf, MAIN_SEPARATOR};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+
+fn set_wallet_permissions(dir: &Path) {
+	if let Err(e) = grin_util::file::set_owner_permissions(dir) {
+		error!("Cannot set owner permissions for {}: {}", dir.display(), e);
+	}
+}
 
 pub struct DefaultLCProvider<C, K>
 where
@@ -192,13 +198,7 @@ where
 		)
 		.map_err(|e| Error::Lifecycle(format!("Error creating wallet seed: {}", e)))?;
 
-		// Set owner permissions for wallet dir.
-		match grin_util::file::set_owner_permissions(&data_dir) {
-			Ok(_) => {}
-			Err(e) => {
-				error!("Can not set owner permission for {}: {}", data_dir_name, e);
-			}
-		}
+		set_wallet_permissions(&data_dir);
 
 		info!("Wallet seed file created");
 		let mut wallet: WalletBackend<C, K> =
@@ -236,13 +236,7 @@ where
 			return Err(Error::WalletSeedDoesntExist);
 		}
 
-		// Set owner permissions for wallet dir.
-		match grin_util::file::set_owner_permissions(&data_dir) {
-			Ok(_) => {}
-			Err(e) => {
-				error!("Can not set owner permission for {}: {}", data_dir_name, e);
-			}
-		}
+		set_wallet_permissions(&data_dir);
 
 		let mut wallet: WalletBackend<C, K> =
 			match WalletBackend::new(data_dir_name, self.node_client.clone()) {
