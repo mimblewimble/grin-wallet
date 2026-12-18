@@ -969,3 +969,24 @@ fn index_bounds() {
 		));
 	}
 }
+
+#[test]
+fn decrypt_bad_length_meta_error() -> Result<(), Error> {
+	let mut cursor = Cursor::new(Vec::<u8>::new());
+	let mut writer = ser::BinWriter::new(&mut cursor, ser::ProtocolVersion(4));
+	// write bad metadata length
+	writer.write_u32(1).unwrap();
+	writer.write_u16(0).unwrap();
+	let buf = cursor.into_inner();
+	let mut cursor = Cursor::new(buf);
+
+	let mut reader = ser::BinReader::new(
+		&mut cursor,
+		ser::ProtocolVersion(4),
+		ser::DeserializationMode::default(),
+	);
+
+	let des_res = SlatepackEncMetadataBin::read(&mut reader);
+	assert!(matches!(des_res, Err(ser::Error::CorruptedData)));
+	Ok(())
+}
