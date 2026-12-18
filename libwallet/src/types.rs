@@ -15,27 +15,26 @@
 //! Types and traits that should be provided by a wallet
 //! implementation
 
-use crate::config::{TorConfig, WalletConfig};
+use crate::config::{TorWalletConfig, WalletConfig};
 use crate::error::Error;
-use crate::grin_core::core::hash::Hash;
-use crate::grin_core::core::FeeFields;
-use crate::grin_core::core::{Output, Transaction, TxKernel};
-use crate::grin_core::libtx::{aggsig, secp_ser};
-use crate::grin_core::{global, ser};
-use crate::grin_keychain::{Identifier, Keychain};
-use crate::grin_util::logger::LoggingConfig;
-use crate::grin_util::secp::key::{PublicKey, SecretKey};
-use crate::grin_util::secp::{pedersen, Secp256k1};
-use crate::grin_util::{ToHex, ZeroingString};
 use crate::slate_versions::ser as dalek_ser;
-use crate::{InitTxArgs, SlateState, WalletBackend};
+use crate::slatepack::SlatepackAddressIndex;
+use crate::{InitTxArgs, Slate, SlateState, WalletBackend};
 use chrono::prelude::*;
 use ed25519_dalek::Signature as DalekSignature;
 use ed25519_dalek::VerifyingKey as DalekPublicKey;
+use grin_core::core::hash::Hash;
+use grin_core::core::FeeFields;
+use grin_core::core::{Output, Transaction, TxKernel};
+use grin_core::libtx::{aggsig, secp_ser};
+use grin_core::{global, ser};
+use grin_keychain::{Identifier, Keychain};
+use grin_util::logger::LoggingConfig;
+use grin_util::secp::key::{PublicKey, SecretKey};
+use grin_util::secp::{pedersen, Secp256k1};
+use grin_util::{ToHex, ZeroingString};
 use rand::rngs::mock::StepRng;
 use rand::thread_rng;
-use serde;
-use serde_json;
 use std::collections::HashMap;
 use std::time::Duration;
 use std::{cmp, fmt};
@@ -73,10 +72,10 @@ where
 		file_name: &str,
 		wallet_config: Option<WalletConfig>,
 		logging_config: Option<LoggingConfig>,
-		tor_config: Option<TorConfig>,
+		tor_config: Option<TorWalletConfig>,
 	) -> Result<(), Error>;
 
-	///
+	/// Create the seed file and wallet database from a mnemonic or fresh entropy
 	fn create_wallet(
 		&mut self,
 		name: Option<&str>,
@@ -86,7 +85,7 @@ where
 		test_mode: bool,
 	) -> Result<(), Error>;
 
-	///
+	/// Unlock the wallet and optionally mask its keychain
 	fn open_wallet(
 		&mut self,
 		name: Option<&str>,
@@ -95,7 +94,7 @@ where
 		use_test_rng: bool,
 	) -> Result<Option<SecretKey>, Error>;
 
-	///
+	/// Close the wallet and drop its stored keychain
 	fn close_wallet(&mut self, name: Option<&str>) -> Result<(), Error>;
 
 	/// whether a wallet exists at the given directory
@@ -180,6 +179,7 @@ pub trait NodeClient: Send + Sync + Clone {
 	/// Returns
 	/// (last available output index, last insertion index retrieved,
 	/// outputs(commit, proof, is_coinbase, height, mmr_index))
+	#[allow(clippy::type_complexity)]
 	fn get_outputs_by_pmmr_index(
 		&self,
 		start_height: u64,
@@ -322,9 +322,8 @@ impl OutputData {
 
 	/// Mark an output as reverted
 	pub fn mark_reverted(&mut self) {
-		match self.status {
-			OutputStatus::Unspent => self.status = OutputStatus::Reverted,
-			_ => (),
+		if self.status == OutputStatus::Unspent {
+			self.status = OutputStatus::Reverted
 		}
 	}
 }
@@ -362,7 +361,7 @@ impl fmt::Display for OutputStatus {
 /// Verified against `max_tx_weight()` below.
 const MAX_CONTEXT_SIZE: usize = 4 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone)]
 /// Holds the context for a single aggsig transaction
 pub struct Context {
 	/// Parent key id
@@ -388,16 +387,54 @@ pub struct Context {
 	/// store the calculated fee
 	pub fee: Option<FeeFields>,
 	/// Payment proof sender address derivation path, if needed
-	pub payment_proof_derivation_index: Option<u32>,
-	/// If late-locking, store my tranasction creation prefs
+	pub payment_proof_derivation_index: Option<SlatepackAddressIndex>,
+	/// If late-locking, store my transaction creation prefs
 	/// for later
 	pub late_lock_args: Option<InitTxArgs>,
 	/// for invoice I2 Only, store the tx excess so we can
 	/// remove it from the slate on return
 	pub calculated_excess: Option<pedersen::Commitment>,
+	/// Own cutoff height, 0 for no TTL and None if not recorded
+	#[serde(with = "secp_ser::opt_string_or_u64")]
+	#[serde(default)]
+	pub ttl_cutoff_height: Option<u64>,
 }
 
 impl Context {
+	pub(crate) fn cutoff_height(local_cutoff: Option<u64>, slate_cutoff: u64) -> Option<u64> {
+		let slate_cutoff = (slate_cutoff != 0).then_some(slate_cutoff);
+		local_cutoff
+			.filter(|height| *height != 0)
+			.into_iter()
+			.chain(slate_cutoff)
+			.min()
+	}
+
+	pub(crate) fn auto_cancel_height(
+		&self,
+		slate: &Slate,
+		sent: Option<&TxLogEntry>,
+	) -> Option<u64> {
+		// Only legacy contexts need a fallback
+		let height = match (self.ttl_cutoff_height, sent) {
+			(Some(height), _) => height,
+			(None, Some(tx)) => tx.ttl_cutoff_height?,
+			(None, None)
+				if self
+					.late_lock_args
+					.as_ref()
+					.is_some_and(|args| args.ttl_blocks.is_none()) =>
+			{
+				return None
+			}
+			(None, None) if matches!(slate.state, SlateState::Standard1 | SlateState::Invoice2) => {
+				slate.ttl_cutoff_height
+			}
+			_ => return None,
+		};
+		(height != 0).then_some(height)
+	}
+
 	/// Create a new context with defaults
 	pub fn new(
 		secp: &Secp256k1,
@@ -444,6 +481,7 @@ impl Context {
 			payment_proof_derivation_index: None,
 			late_lock_args: None,
 			calculated_excess: None,
+			ttl_cutoff_height: None,
 		}
 	}
 }
@@ -607,6 +645,12 @@ pub enum TxLogEntryType {
 	TxReverted,
 }
 
+impl TxLogEntryType {
+	pub(crate) fn is_cancelled(&self) -> bool {
+		matches!(self, Self::TxSentCancelled | Self::TxReceivedCancelled)
+	}
+}
+
 impl fmt::Display for TxLogEntryType {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match *self {
@@ -677,6 +721,9 @@ pub struct TxLogEntry {
 	/// Track the time it took for a transaction to get reverted
 	#[serde(with = "option_duration_as_secs", default)]
 	pub reverted_after: Option<Duration>,
+	/// Slatepack address derivation path index
+	#[serde(default)]
+	pub address_index: Option<SlatepackAddressIndex>,
 }
 
 impl ser::Writeable for TxLogEntry {
@@ -715,6 +762,7 @@ impl TxLogEntry {
 			kernel_lookup_min_height: None,
 			payment_proof: None,
 			reverted_after: None,
+			address_index: None,
 		}
 	}
 
@@ -743,7 +791,7 @@ pub struct StoredProofInfo {
 	/// receiver signature
 	pub receiver_signature: Option<DalekSignature>,
 	/// sender address derivation path index
-	pub sender_address_path: u32,
+	pub sender_address_path: SlatepackAddressIndex,
 	/// sender address
 	#[serde(with = "dalek_ser::dalek_pubkey_serde")]
 	pub sender_address: DalekPublicKey,
@@ -768,10 +816,14 @@ impl ser::Readable for StoredProofInfo {
 /// Map of named accounts to BIP32 paths
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AcctPathMapping {
-	/// label used by user
+	/// Label used by user.
 	pub label: String,
-	/// Corresponding parent BIP32 derivation path
+	/// Corresponding parent BIP32 derivation path.
 	pub path: Identifier,
+	/// Wallet information for this account, can be loaded after deserialization.
+	pub info: Option<WalletInfo>,
+	/// Flag to check if this is current active account.
+	pub current: Option<bool>,
 }
 
 impl ser::Writeable for AcctPathMapping {
@@ -872,17 +924,17 @@ pub struct ViewWallet {
 /// Utility struct for return values from below
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ViewWalletOutputResult {
-	///
+	/// Output commitment as hex
 	pub commit: String,
-	///
+	/// Value in nanogrins
 	pub value: u64,
-	///
+	/// Block height of the output
 	pub height: u64,
-	///
+	/// Output position in the PMMR
 	pub mmr_index: u64,
-	///
+	/// Whether this is a mining reward
 	pub is_coinbase: bool,
-	///
+	/// Earliest spendable height
 	pub lock_height: u64,
 }
 
@@ -929,7 +981,7 @@ pub mod option_duration_as_secs {
 	use serde::{Deserialize, Deserializer, Serializer};
 	use std::time::Duration;
 
-	///
+	/// Write whole seconds as a string, or null
 	pub fn serialize<S>(dur: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error>
 	where
 		S: Serializer,
@@ -940,7 +992,7 @@ pub mod option_duration_as_secs {
 		}
 	}
 
-	///
+	/// Read an optional duration from a seconds string
 	pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
 	where
 		D: Deserializer<'de>,
@@ -1005,6 +1057,17 @@ mod tests {
 	}
 
 	#[test]
+	fn context_cutoff_default() {
+		let parent = ExtKeychainPath::new(1, 1, 0, 0, 0).to_identifier();
+		let keychain = ExtKeychain::from_random_seed(true).unwrap();
+		let context = Context::new(keychain.secp(), &parent, false, true);
+		let mut value = serde_json::to_value(context).unwrap();
+		value.as_object_mut().unwrap().remove("ttl_cutoff_height");
+		let old: Context = serde_json::from_value(value).unwrap();
+		assert_eq!(old.ttl_cutoff_height, None);
+	}
+
+	#[test]
 	fn big_context_read() {
 		let protocol_ver = ProtocolVersion(3);
 
@@ -1053,7 +1116,7 @@ mod tests {
 			protocol_ver,
 			DeserializationMode::Full,
 		);
-		assert_eq!(read.unwrap_err(), ser::Error::TooLargeReadErr);
+		assert_eq!(read.err(), Some(ser::Error::TooLargeReadErr));
 
 		let parent = ExtKeychainPath::new(1, 1, 0, 0, 0).to_identifier();
 		let sender_keychain = ExtKeychain::from_random_seed(true).unwrap();

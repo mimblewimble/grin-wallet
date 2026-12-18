@@ -12,13 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Onion modules for mxmixnet
-pub mod onion;
-mod types;
+//! Modules for mwixnet usage
 
+pub mod onion;
 pub use onion::{
 	create_onion, onion::Onion, onion::OnionError, util as onion_util, ComSigError, ComSignature,
-	MwixnetPublicKey,
+	MAX_MWIXNET_HOPS,
 };
 
-pub use types::{Hop, MixnetReqCreationParams, SwapReq};
+mod response;
+pub use response::{parse_mwixnet_response, MwixnetError, MwixnetResponse};
+
+mod types;
+pub use types::{
+	Hop, MixnetReqCreationParams, MwixnetReqCreationResult, MwixnetServerPublicKey, SwapReq,
+};
+
+mod client;
+pub use client::{MwixnetClient, MwixnetClientImpl};

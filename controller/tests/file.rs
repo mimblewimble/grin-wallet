@@ -16,18 +16,18 @@
 extern crate log;
 extern crate grin_wallet_controller as wallet;
 extern crate grin_wallet_impls as impls;
-
 use grin_core as core;
 use grin_wallet_libwallet as libwallet;
-use std::path::PathBuf;
 
 use impls::test_framework::{self, LocalWalletClient};
 use impls::{PathToSlate, SlateGetter as _, SlatePutter as _};
+use libwallet::slatepack::SlatepackAddressIndex;
+use libwallet::{InitTxArgs, IssueInvoiceTxArgs};
+
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
-
-use grin_wallet_libwallet::{InitTxArgs, IssueInvoiceTxArgs};
 
 #[macro_use]
 mod common;
@@ -53,7 +53,7 @@ fn file_exchange_test_impl(test_dir: &'static str, use_bin: bool) -> Result<(), 
 		false,
 		api1
 	);
-	let mask1 = (&mask1_i).as_ref();
+	let mask1 = mask1_i.as_ref();
 	create_wallet_and_add!(
 		client2,
 		wallet2,
@@ -65,7 +65,7 @@ fn file_exchange_test_impl(test_dir: &'static str, use_bin: bool) -> Result<(), 
 		false,
 		api2
 	);
-	let mask2 = (&mask2_i).as_ref();
+	let mask2 = mask2_i.as_ref();
 
 	// Set the wallet proxy listener running
 	thread::spawn(move || {
@@ -88,7 +88,7 @@ fn file_exchange_test_impl(test_dir: &'static str, use_bin: bool) -> Result<(), 
 	// Get some mining done
 	{
 		wallet_inst!(wallet1, w);
-		w.set_parent_key_id_by_name("mining")?;
+		w.set_account_by_name("mining")?;
 	}
 	let mut bh = 10u64;
 	let _ =
@@ -130,7 +130,7 @@ fn file_exchange_test_impl(test_dir: &'static str, use_bin: bool) -> Result<(), 
 	// Get some mining done
 	{
 		wallet_inst!(wallet2, w);
-		w.set_parent_key_id_by_name("account1")?;
+		w.set_account_by_name("account1")?;
 	}
 
 	let mut slate = PathToSlate((&send_file).into()).get_tx()?.0;
@@ -235,7 +235,7 @@ fn file_exchange_test_impl(test_dir: &'static str, use_bin: bool) -> Result<(), 
 			format!("{}/standard_pp_S3.txbin", test_dir),
 		),
 	};
-	let address = Some(api2.get_slatepack_address(mask2, 0)?);
+	let address = Some(api2.get_slatepack_address(mask2, SlatepackAddressIndex(0))?);
 
 	// send to send
 	let args = InitTxArgs {

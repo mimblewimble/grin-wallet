@@ -16,10 +16,8 @@
 
 use crate::comments::insert_comments;
 use crate::core::global;
-use crate::types::{
-	ConfigError, GlobalWalletConfig, GlobalWalletConfigMembers, TorBridgeConfig, TorProxyConfig,
-};
-use crate::types::{TorConfig, WalletConfig};
+use crate::types::{ConfigError, GlobalWalletConfig, GlobalWalletConfigMembers};
+use crate::types::{TorWalletConfig, WalletConfig};
 use crate::util::logger::LoggingConfig;
 use crate::util::{Mutex, RwLock};
 
@@ -127,6 +125,11 @@ pub fn get_global_config(config_path: &Path) -> Result<GlobalWalletConfig, Confi
 	Ok(cache_loaded_config(&mut configs, config_path, config))
 }
 
+/// Get global Tor configuration using provided path.
+pub fn get_global_tor_config(config_path: &Path) -> Result<TorWalletConfig, ConfigError> {
+	Ok(get_global_config(config_path)?.tor_config())
+}
+
 /// Load, update and save a configuration as one operation.
 pub fn update_global_config<F>(config_path: &Path, update: F) -> Result<(), ConfigError>
 where
@@ -170,13 +173,13 @@ pub fn get_wallet_path(
 	// A - Detect grin-wallet.toml in working dir
 	let mut config_path = env::current_dir()?;
 	config_path.push(WALLET_CONFIG_FILE_NAME);
-	if create_path == false && config_path.exists() {
+	if !create_path && config_path.exists() {
 		config_path.pop();
 		println!("Detected 'grin-wallet.toml' in working dir - opening associated wallet");
 		return Ok(config_path);
 	};
 	// B - Select home directory
-	let mut wallet_path = dirs::home_dir().unwrap_or_else(|| PathBuf::new());
+	let mut wallet_path = dirs::home_dir().unwrap_or_default();
 	wallet_path.push(GRIN_HOME);
 	wallet_path.push(chain_type.shortname());
 	// Create if the default path doesn't exist
@@ -199,7 +202,7 @@ pub fn get_node_path(
 	data_path: Option<PathBuf>,
 	chain_type: &global::ChainTypes,
 ) -> Result<PathBuf, ConfigError> {
-	let node_path = match data_path {
+	match data_path {
 		// 1) A If top dir provided and api_secret exist, return top dir
 		Some(path) => {
 			let mut node_path = path;
@@ -211,7 +214,7 @@ pub fn get_node_path(
 				Ok(node_path)
 			// 1) B If top dir exists, but no api_secret, return home dir
 			} else {
-				let mut node_path = dirs::home_dir().unwrap_or_else(|| PathBuf::new());
+				let mut node_path = dirs::home_dir().unwrap_or_default();
 				node_path.push(GRIN_HOME);
 				node_path.push(chain_type.shortname());
 				Ok(node_path)
@@ -219,13 +222,12 @@ pub fn get_node_path(
 		}
 		// 2) If there is no top_dir provided, always return home dir
 		None => {
-			let mut node_path = dirs::home_dir().unwrap_or_else(|| PathBuf::new());
+			let mut node_path = dirs::home_dir().unwrap_or_default();
 			node_path.push(GRIN_HOME);
 			node_path.push(chain_type.shortname());
 			Ok(node_path)
 		}
-	};
-	node_path
+	}
 }
 
 /// Checks if config in current working dir
@@ -297,10 +299,10 @@ fn check_api_secret_file(
 
 /// Initial wallet setup does the following
 /// 1) Load wallet config if run without 'init' 2) create wallet if run with 'init'
-/// Try in this order:
-/// a) current dir as template,
-/// b) in top path, or
-/// c) .grin home
+///    Try in this order:
+///    a) current dir as template,
+///    b) in top path, or
+///    c) .grin home
 /// - load default config values
 /// - update the wallet and node dir to the correct paths
 /// - if grin-wallet.toml exists, but the wallet data dir does not, load config and continue wallet generation
@@ -345,6 +347,12 @@ pub fn initial_setup_wallet(
 	config_path.push(WALLET_CONFIG_FILE_NAME);
 	let mut data_dir = wallet_path.clone();
 	data_dir.push(GRIN_WALLET_DIR);
+	if create_path && data_dir.exists() {
+		return Err(ConfigError::SerializationError(format!(
+			"Wallet data already exists at {}. Please back up your wallet data before making changes, or choose another directory for a new wallet",
+			data_dir.display()
+		)));
+	}
 	// Check if a config exists in the working dir, if so load it
 	let (path, config) = match config_path.clone().exists() {
 		// If the config does not exist, load default and updated node and wallet dir
@@ -370,18 +378,8 @@ pub fn initial_setup_wallet(
 
 		// Return config if not run with init
 		true => {
-			// If run with init and seed do not yet exists, continue, else throw error
-			if data_dir.exists() && create_path == true {
-				let msg = format!(
-					"{} already exists in the target directory ({}). Please remove it first",
-					config_path.to_str().unwrap(),
-					data_dir.to_str().unwrap(),
-				);
-				return Err(ConfigError::SerializationError(msg));
-			} else {
-				let config = GlobalWalletConfig::new(config_path)?;
-				(wallet_path, config)
-			}
+			let config = GlobalWalletConfig::new(config_path)?;
+			(wallet_path, config)
 		}
 	};
 
@@ -400,7 +398,7 @@ impl Default for GlobalWalletConfigMembers {
 		GlobalWalletConfigMembers {
 			config_file_version: Some(2),
 			logging: Some(LoggingConfig::default()),
-			tor: Some(TorConfig::default()),
+			tor: Some(TorWalletConfig::default()),
 			wallet: WalletConfig::default(),
 		}
 	}
@@ -409,9 +407,9 @@ impl Default for GlobalWalletConfigMembers {
 impl GlobalWalletConfig {
 	/// Same as GlobalConfig::default() but further tweaks parameters to
 	/// apply defaults for each chain type
-	pub fn for_chain(chain_type: &global::ChainTypes, file_path: &PathBuf) -> GlobalWalletConfig {
+	pub fn for_chain(chain_type: &global::ChainTypes, file_path: &Path) -> GlobalWalletConfig {
 		let mut defaults_conf = GlobalWalletConfig {
-			config_file_path: file_path.clone(),
+			config_file_path: file_path.to_path_buf(),
 			members: GlobalWalletConfigMembers::default(),
 		};
 		let defaults = &mut defaults_conf.members.wallet;
@@ -432,12 +430,11 @@ impl GlobalWalletConfig {
 		defaults_conf
 	}
 
-	/// Return the configured Tor settings, resolving the legacy default when the
-	/// config file does not yet contain a `[tor]` section.
-	pub fn tor_config(&self) -> TorConfig {
-		self.members.tor.clone().unwrap_or_else(|| TorConfig {
+	/// Return the configured Tor settings or defaults
+	pub fn tor_config(&self) -> TorWalletConfig {
+		self.members.tor.clone().unwrap_or_else(|| TorWalletConfig {
 			send_config_dir: self.members.wallet.data_file_dir.clone(),
-			..TorConfig::default()
+			..TorWalletConfig::default()
 		})
 	}
 
@@ -484,7 +481,7 @@ impl GlobalWalletConfig {
 	}
 
 	/// Update paths
-	pub fn update_paths(&mut self, wallet_home: &PathBuf, node_home: &Path) {
+	pub fn update_paths(&mut self, wallet_home: &Path, node_home: &Path) {
 		let mut data_file_dir = wallet_home.to_path_buf();
 		let mut node_secret_path = node_home.to_path_buf();
 		let mut secret_path = wallet_home.to_path_buf();
@@ -627,24 +624,19 @@ impl GlobalWalletConfig {
 	}
 	/// This migration does the following:
 	/// - Adds "config_file_version = 2"
-	/// - Introduce new key config_file_version, [tor.bridge] and [tor.proxy]
 	/// - Migrate old config key/value and comments while it does not conflict with newly indroduced key and comments
 	fn migrate_config_file_version_none_to_2(
 		config_str: String,
 		config_file_path: PathBuf,
 	) -> Result<String, ConfigError> {
 		let config: GlobalWalletConfigMembers =
-			toml::from_str(&GlobalWalletConfig::fix_warning_level(config_str.clone())).unwrap();
+			toml::from_str(&GlobalWalletConfig::fix_warning_level(config_str.clone()))
+				.map_err(|e| ConfigError::SerializationError(e.to_string()))?;
 		if config.config_file_version.is_some() {
 			return Ok(config_str);
 		}
 		let adjusted_config = GlobalWalletConfigMembers {
 			config_file_version: GlobalWalletConfigMembers::default().config_file_version,
-			tor: Some(TorConfig {
-				bridge: TorBridgeConfig::default(),
-				proxy: TorProxyConfig::default(),
-				..config.tor.unwrap_or_default()
-			}),
 			..config
 		};
 		let mut gc = GlobalWalletConfig {
@@ -740,9 +732,37 @@ impl GlobalWalletConfig {
 mod tests {
 	use super::*;
 	use crate::core::global::ChainTypes;
+	use grin_tor::config::TorBridgeConfig;
 	use std::sync::{Arc, Barrier};
 	use std::thread;
 	use tempfile::tempdir;
+
+	#[test]
+	fn init_existing() {
+		let dir = tempdir().unwrap();
+		let data = dir.path().join(GRIN_WALLET_DIR);
+		let config = dir.path().join(WALLET_CONFIG_FILE_NAME);
+		fs::create_dir(&data).unwrap();
+		for exists in [false, true] {
+			if exists {
+				fs::write(&config, "unchanged").unwrap();
+			}
+			let error = initial_setup_wallet(
+				&ChainTypes::AutomatedTesting,
+				Some(dir.path().to_path_buf()),
+				true,
+			)
+			.unwrap_err();
+			assert!(error
+				.to_string()
+				.contains("Please back up your wallet data"));
+			assert_eq!(config.exists(), exists);
+			if exists {
+				assert_eq!(fs::read_to_string(&config).unwrap(), "unchanged");
+			}
+			assert!(data.is_dir());
+		}
+	}
 
 	#[test]
 	fn save_roundtrip() {
@@ -790,33 +810,30 @@ mod tests {
 		assert_eq!(stored.proxy.password.as_deref(), Some("secretERROR#value"));
 
 		config.members.tor.as_mut().unwrap().proxy.transport = Some("socks5".into());
-		config.members.tor.as_mut().unwrap().bridge.client_option = Some("option [value]".into());
+		config.members.tor.as_mut().unwrap().bridge = TorBridgeConfig {
+			client_args: vec!["-log".into(), "option [value]".into()],
+			..Default::default()
+		};
 		config.save().unwrap();
 		let stored = GlobalWalletConfig::new(path.clone()).unwrap().tor_config();
 		assert_eq!(stored.proxy.transport.as_deref(), Some("socks5"));
-		assert_eq!(
-			stored.bridge.client_option.as_deref(),
-			Some("option [value]")
-		);
+		assert_eq!(stored.bridge.client_args, vec!["-log", "option [value]"]);
 
 		config.members.tor.as_mut().unwrap().proxy.transport = None;
-		config.members.tor.as_mut().unwrap().bridge.client_option = None;
+		config.members.tor.as_mut().unwrap().bridge = TorBridgeConfig::default();
 		config.save().unwrap();
 		let stored = GlobalWalletConfig::new(path.clone()).unwrap().tor_config();
 		assert_eq!(stored.proxy.transport, None);
-		assert_eq!(stored.bridge.client_option, None);
+		assert_eq!(stored.bridge, TorBridgeConfig::default());
 
 		let legacy =
 			fs::read_to_string(&path)
 				.unwrap()
 				.replacen("config_file_version = 2\n", "", 1);
-		let mut legacy = legacy.parse::<DocumentMut>().unwrap();
-		let tor = legacy["tor"].as_table_mut().unwrap();
-		tor.remove("bridge");
-		tor.remove("proxy");
-		fs::write(&path, legacy.to_string()).unwrap();
+		fs::write(&path, legacy).unwrap();
 		let migrated = GlobalWalletConfig::new(path.clone()).unwrap();
 		assert_eq!(migrated.members.config_file_version, Some(2));
+		assert_eq!(migrated.tor_config(), stored);
 		let migrated = fs::read_to_string(&path).unwrap();
 		assert!(migrated.contains("# future list\nfuture_values = [\n  1,\n  2,\n]"));
 		assert!(migrated.contains("### TOR BRIDGE"));
@@ -840,23 +857,13 @@ mod tests {
 	}
 
 	#[test]
-	fn legacy_tor() {
+	fn tor_defaults() {
 		let path = PathBuf::from("legacy-wallet.toml");
 		let mut config = GlobalWalletConfig::for_chain(&ChainTypes::AutomatedTesting, &path);
 		config.members.wallet.data_file_dir = "legacy-wallet-data".into();
 		config.members.tor = None;
 
-		let resolved = config.tor_config();
-		assert_eq!(resolved.send_config_dir, "legacy-wallet-data");
-		assert!(resolved.use_tor_listener);
-
-		let disabled = TorConfig {
-			use_tor_listener: false,
-			skip_send_attempt: Some(true),
-			..TorConfig::default()
-		};
-		config.members.tor = Some(disabled.clone());
-		assert_eq!(config.tor_config(), disabled);
+		assert_eq!(config.tor_config().send_config_dir, "legacy-wallet-data");
 	}
 
 	#[test]

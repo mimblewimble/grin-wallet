@@ -20,7 +20,7 @@ The sample sends it as the password for the `grin` user. If `api_secret_path` is
 
 Ensure the client connection settings in `src/index.js` match the Owner API address and `open_wallet` method has right `password` at `main` function.
 
-Then (assuming node.js and npm are installed on the system):
+Then (assuming Node.js >=20 and npm are installed on the system):
 
 ```.sh
 npm install

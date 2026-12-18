@@ -31,7 +31,7 @@ where
 	C: NodeClient + 'static,
 {
 	// Check the node version info, and exit with report if we're not compatible
-	let global_wallet_args = wallet_args::parse_global_args(&config.members.wallet, &wallet_args)
+	let global_wallet_args = wallet_args::parse_global_args(&config.members.wallet, wallet_args)
 		.expect("Can't read configuration file");
 	node_client.set_node_api_secret(global_wallet_args.node_api_secret.clone());
 
@@ -59,12 +59,18 @@ where
 	// ... if node isn't available, allow offline functions
 
 	let res = wallet_args::wallet_command(wallet_args, config, node_client, false, |_| {});
+	let stopped = grin_tor::stop_tor();
+	if let Err(ref e) = stopped {
+		log::error!("Unable to stop Tor sender: {}", e);
+	}
 
 	// we need to give log output a chance to catch up before exiting
 	thread::sleep(Duration::from_millis(100));
 
 	if let Err(e) = res {
 		println!("Wallet command failed: {}", e);
+		1
+	} else if stopped.is_err() {
 		1
 	} else {
 		println!(

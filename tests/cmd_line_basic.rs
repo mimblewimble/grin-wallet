@@ -21,6 +21,8 @@ extern crate log;
 extern crate grin_wallet;
 
 use grin_wallet_impls::test_framework::{self, LocalWalletClient, WalletProxy};
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 use clap::App;
 use std::sync::mpsc;
@@ -153,6 +155,39 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 	];
 	execute_command(&app, test_dir, "wallet2", &client2, arg_vec)?;
 
+	// Check account selection through the CLI loop
+	let mut cli = Command::new(env!("CARGO_BIN_EXE_grin-wallet"))
+		.args([
+			"-t",
+			&format!("{}/wallet2", test_dir),
+			"-p",
+			"password2",
+			"-a",
+			"account_1",
+			"-r",
+			"http://127.0.0.1:1",
+			"cli",
+		])
+		.stdin(Stdio::piped())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped())
+		.spawn()
+		.unwrap();
+	cli.stdin.take().unwrap().write_all(
+		b"open\naddress\nclose\n-a default open\naddress\naccount -a account_1\naddress\nexit\n",
+	).unwrap();
+	let output = cli.wait_with_output().unwrap();
+	assert!(output.status.success());
+	let output = String::from_utf8(output.stdout).unwrap();
+	let accounts: Vec<_> = output
+		.lines()
+		.filter_map(|line| {
+			line.split_once("Address for account - ")
+				.map(|(_, name)| name)
+		})
+		.collect();
+	assert_eq!(accounts, ["account_1", "default", "account_1"]);
+
 	// let's see those accounts
 	let arg_vec = vec!["grin-wallet", "-p", "password1", "account"];
 	execute_command(&app, test_dir, "wallet1", &client1, arg_vec)?;
@@ -171,7 +206,7 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 	let wallet_config1 = config1.clone().members.wallet;
 	let (wallet1, mask1_i) =
 		instantiate_wallet(wallet_config1, client1.clone(), "password1", "default")?;
-	let mask1 = (&mask1_i).as_ref();
+	let mask1 = mask1_i.as_ref();
 	let api1 = Owner::new(wallet1.clone(), None, config1.config_file_path.clone());
 
 	api1.set_active_account(mask1, "mining")?;
@@ -200,6 +235,12 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 		"10",
 	];
 	execute_command(&app, test_dir, "wallet1", &client1, arg_vec)?;
+	let args = vec!["grin-wallet", "-p", "unused", "unpack", "-i", &file_name];
+	assert_eq!(
+		execute_command(&app, test_dir, "wallet1", &client1, args)?,
+		"unpack"
+	);
+
 	let arg_vec = vec!["grin-wallet", "-a", "mining", "-p", "password1", "txs"];
 	execute_command(&app, test_dir, "wallet1", &client1, arg_vec)?;
 
@@ -213,7 +254,35 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 		"-i",
 		&file_name,
 	];
-	execute_command(&app, test_dir, "wallet2", &client2, arg_vec.clone())?;
+	// Reuse startup args as in interactive mode
+	{
+		let start = app
+			.clone()
+			.get_matches_from(vec!["grin-wallet", "-a", "default", "cli"]);
+		let global_args =
+			grin_wallet::cmd::wallet_args::parse_global_args(&wallet_config2, &start).unwrap();
+		let mut api = Owner::new(wallet2.clone(), None, config2.config_file_path.clone());
+		for command in [
+			vec!["grin-wallet", "account", "-a", "account_1"],
+			vec!["grin-wallet", "address"],
+			vec!["grin-wallet", "receive", "-i", &file_name],
+		] {
+			let args = app.clone().get_matches_from(command);
+			grin_wallet::cmd::wallet_args::parse_and_execute(
+				&mut api,
+				mask2_i.clone(),
+				&wallet_config2,
+				config2.tor_config(),
+				&global_args,
+				&args,
+				true,
+				None,
+			)?;
+		}
+		let (_, txs) = api.retrieve_txs(mask2_i.as_ref(), false, None, None, None)?;
+		assert_eq!(txs.len(), 1);
+		api.set_active_account(mask2_i.as_ref(), "default")?;
+	}
 
 	// shouldn't be allowed to receive twice
 	assert!(execute_command(&app, test_dir, "wallet2", &client2, arg_vec).is_err());
@@ -243,7 +312,7 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 		"password1",
 		"default",
 	)?;
-	let mask1 = (&mask1_i).as_ref();
+	let mask1 = mask1_i.as_ref();
 	let api1 = Owner::new(wallet1.clone(), None, config1.config_file_path.clone());
 
 	// Check our transaction log, should have 10 entries
@@ -273,7 +342,7 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 		"password2",
 		"default",
 	)?;
-	let mask2 = (&mask2_i).as_ref();
+	let mask2 = mask2_i.as_ref();
 	let api2 = Owner::new(wallet2.clone(), None, config2.config_file_path.clone());
 
 	api2.set_active_account(mask2, "account_1")?;
@@ -411,7 +480,7 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 		"password1",
 		"default",
 	)?;
-	let mask1 = (&mask1_i).as_ref();
+	let mask1 = mask1_i.as_ref();
 	let api1 = Owner::new(wallet1.clone(), None, config1.config_file_path.clone());
 
 	api1.set_active_account(mask1, "mining")?;
@@ -477,7 +546,7 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 		"password1",
 		"default",
 	)?;
-	let mask1 = (&mask1_i).as_ref();
+	let mask1 = mask1_i.as_ref();
 	let api1 = Owner::new(wallet1.clone(), None, config1.config_file_path.clone());
 
 	api1.set_active_account(mask1, "mining")?;
@@ -526,6 +595,10 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 		"36",
 	];
 	execute_command(&app, test_dir, "wallet1", &client1, arg_vec)?;
+
+	// set default account for wallet2
+	let arg_vec = vec!["grin-wallet", "-p", "password2", "account", "-a", "default"];
+	execute_command(&app, test_dir, "wallet2", &client2, arg_vec)?;
 
 	// issue an invoice tx, wallet 2
 	let arg_vec = vec!["grin-wallet", "-p", "password2", "invoice", "65"];
@@ -614,7 +687,7 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 	// get tx output via -tx parameter
 	api2.set_active_account(mask2, "default")?;
 	let (_, txs) = api2.retrieve_txs(mask2, true, None, None, None)?;
-	let some_tx_id = txs[0].tx_slate_id.clone();
+	let some_tx_id = txs[0].tx_slate_id;
 	assert!(some_tx_id.is_some());
 	let tx_id = some_tx_id.unwrap().to_string().clone();
 	let arg_vec = vec!["grin-wallet", "-p", "password2", "txs", "-t", &tx_id[..]];
@@ -698,9 +771,9 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 	];
 	let args = app.clone().get_matches_from(arg_vec.clone());
 	let mut config = initial_setup_wallet(test_dir, "wallet2");
-	config.members.tor = Some(grin_wallet_config::TorConfig {
+	config.members.tor = Some(grin_wallet_config::TorWalletConfig {
 		use_integrated: Some(false),
-		socks_proxy_addr: "invalid".into(),
+		socks_proxy_addr: "in valid".into(),
 		..Default::default()
 	});
 	let send = |args: &clap::ArgMatches| -> Result<(), grin_wallet_controller::Error> {
@@ -713,7 +786,9 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 			|_| {},
 		)?;
 		assert!(logs_rx.try_iter().any(|entry| {
-			entry.log.contains("Error sending slate sync:") && entry.log.contains("AddrParseError")
+			println!("{:?}", entry);
+			entry.log.contains("Error sending slate sync:")
+				&& (entry.log.contains("AddrParseError") || entry.log.contains("InvalidUri"))
 		}));
 		Ok(())
 	};
@@ -742,6 +817,204 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 		.any(|output| output.output.status == OutputStatus::Locked));
 	let (_, wallet_info) = api2.retrieve_summary_info(mask2, true, 1)?;
 	assert!(wallet_info.amount_currently_spendable < old_balance);
+
+	// Send encrypted to wallet 2 using custom address index
+	let arg_vec = vec![
+		"grin-wallet",
+		"-p",
+		"password1",
+		"-a",
+		"mining",
+		"send",
+		"-d",
+		"tgrin1ak8aaxpjg6ct5uje4lgzvjp65l0nrmgxndp5xjy74sumzp7wasysje3kmf",
+		"--address_index",
+		"5",
+		"1",
+	];
+	execute_command(&app, test_dir, "wallet1", &client1, arg_vec)?;
+
+	// Receive, wallet 2
+	let file_name = format!(
+		"{}/wallet1/slatepack/0436430c-2b02-624c-2032-570501212b08.S1.slatepack",
+		test_dir
+	);
+	for (wallet, password, account, client) in [
+		("wallet1", "password1", "mining", &client1),
+		("wallet2", "password2", "account_1", &client2),
+	] {
+		let args = vec![
+			"grin-wallet",
+			"-p",
+			password,
+			"-a",
+			account,
+			"unpack",
+			"-i",
+			&file_name,
+		];
+		assert_eq!(
+			execute_command(&app, test_dir, wallet, client, args)?,
+			"unpack"
+		);
+	}
+	let arg_vec = vec![
+		"grin-wallet",
+		"-p",
+		"password2",
+		"-a",
+		"account_1",
+		"receive",
+		"-i",
+		&file_name,
+	];
+	execute_command(&app, test_dir, "wallet2", &client2, arg_vec.clone())?;
+
+	let file_name = format!(
+		"{}/wallet2/slatepack/0436430c-2b02-624c-2032-570501212b08.S2.slatepack",
+		test_dir
+	);
+
+	// Finalize the send, wallet 1
+	let arg_vec = vec![
+		"grin-wallet",
+		"-a",
+		"mining",
+		"-p",
+		"password1",
+		"finalize",
+		"-i",
+		&file_name,
+	];
+	execute_command(&app, test_dir, "wallet1", &client1, arg_vec)?;
+
+	// Issue encrypted invoice using custom address index, wallet2.
+	let arg_vec = vec![
+		"grin-wallet",
+		"-a",
+		"default",
+		"-p",
+		"password2",
+		"invoice",
+		"--address_index",
+		"3",
+		"-d",
+		"tgrin1fu5z9y4p8atxr83l6nfj0j2m067r9gjfkd6mzeuuz0v6sqftua2quv0ll3",
+		"1",
+	];
+	execute_command(&app, test_dir, "wallet2", &client2, arg_vec)?;
+	let file_name = format!(
+		"{}/wallet2/slatepack/0436430c-2b02-624c-2032-570501212b09.I1.slatepack",
+		test_dir
+	);
+
+	// Pay the invoice tx, wallet 1
+	let arg_vec = vec![
+		"grin-wallet",
+		"-a",
+		"default",
+		"-p",
+		"password1",
+		"pay",
+		"-i",
+		&file_name,
+	];
+	execute_command(&app, test_dir, "wallet1", &client1, arg_vec)?;
+
+	let file_name = format!(
+		"{}/wallet1/slatepack/0436430c-2b02-624c-2032-570501212b09.I2.slatepack",
+		test_dir
+	);
+
+	// Finalize the invoice, wallet 2
+	let arg_vec = vec![
+		"grin-wallet",
+		"-a",
+		"default",
+		"-p",
+		"password2",
+		"finalize",
+		"-i",
+		&file_name,
+	];
+	execute_command(&app, test_dir, "wallet2", &client2, arg_vec)?;
+
+	// Direct account transfers
+	api1.create_account_path(mask1, "test account")?;
+	for (source, dest, amount, late) in [
+		("mining", "default", "1", false),
+		("default", "default", "0.1", true),
+		("default", "default", "max", false),
+		("mining", "test account", "1", true),
+		("test account", "mining", "0.1", false),
+	] {
+		let mut args = vec![
+			"grin-wallet",
+			"-p",
+			"password1",
+			"-a",
+			source,
+			"send",
+			amount,
+			"--to-account",
+			dest,
+			"-c",
+			if late { "0" } else { "1" },
+		];
+		if late {
+			args.push("--late-lock");
+		}
+		api1.set_active_account(mask1, source)?;
+		let (_, before) = api1.retrieve_txs(mask1, true, None, None, None)?;
+		execute_command(&app, test_dir, "wallet1", &client1, args)?;
+		let (_, after) = api1.retrieve_txs(mask1, true, None, None, None)?;
+		let sent = after
+			.iter()
+			.find(|t| t.tx_type == TxLogEntryType::TxSent && !before.iter().any(|b| b.id == t.id))
+			.unwrap();
+		assert!(sent.confirmed);
+		let proof = api1.retrieve_payment_proof(mask1, false, Some(sent.id), None)?;
+		assert_eq!(api1.verify_payment_proof(mask1, &proof)?, (true, true));
+		api1.set_active_account(mask1, dest)?;
+		let (_, received) = api1.retrieve_txs(mask1, true, None, sent.tx_slate_id, None)?;
+		assert_eq!(received.len(), if source == dest { 2 } else { 1 });
+		assert!(received.iter().all(|t| t.confirmed));
+	}
+	api1.set_active_account(mask1, "default")?;
+	let (_, before) = api1.retrieve_txs(mask1, false, None, None, None)?;
+	let args = vec![
+		"grin-wallet",
+		"-p",
+		"password1",
+		"send",
+		"1",
+		"--to-account",
+		"missing",
+	];
+	assert!(execute_command(&app, test_dir, "wallet1", &client1, args).is_err());
+	let (_, after) = api1.retrieve_txs(mask1, false, None, None, None)?;
+	assert_eq!(before.len(), after.len());
+	for (option, value) in [
+		("--dest", Some("x")),
+		("--manual", None),
+		("--outfile", Some("x")),
+		("--slatepack_qr", None),
+		("--bridge", Some("x")),
+	] {
+		let mut args = vec![
+			"grin-wallet",
+			"send",
+			"1",
+			"--to-account",
+			"default",
+			option,
+		];
+		if let Some(value) = value {
+			args.push(value);
+		}
+		let error = app.clone().get_matches_from_safe(args).unwrap_err();
+		assert_eq!(error.kind, clap::ErrorKind::ArgumentConflict);
+	}
 
 	// let logging finish
 	thread::sleep(Duration::from_millis(200));

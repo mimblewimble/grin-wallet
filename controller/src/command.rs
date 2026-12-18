@@ -15,21 +15,27 @@
 //! Grin wallet command-line function implementations
 
 use crate::api::TLSConfig;
-use crate::apiwallet::{try_slatepack_sync_workflow, Owner};
-use crate::config::{TorConfig, WalletConfig, WALLET_CONFIG_FILE_NAME};
+use crate::apiwallet::{should_cancel_failed_send, try_slatepack_sync_workflow, Owner};
+use crate::config::{TorWalletConfig, WalletConfig, WALLET_CONFIG_FILE_NAME};
 use crate::core::{core, global};
 use crate::error::Error;
-use crate::impls::PathToSlatepack;
-use crate::impls::SlateGetter as _;
 use crate::keychain;
+use crate::libwallet::api_impl::owner::{self, decrypt_slatepack, deserialize_slatepack};
 use crate::libwallet::api_impl::types::update_tx_slate_state;
+use crate::libwallet::mwixnet::MixnetReqCreationParams;
+use crate::libwallet::slatepack::get_slatepack_file_contents;
+use crate::libwallet::slatepack::SlatepackAddressIndex;
+use crate::libwallet::OutputCommitMapping;
 use crate::libwallet::{
-	self, InitTxArgs, IssueInvoiceTxArgs, NodeClient, PaymentProof, Slate, SlateState,
-	SlatepackAddress, Slatepacker, SlatepackerArgs, WalletLCProvider,
+	self, InitTxArgs, IssueInvoiceTxArgs, NodeClient, PaymentProof, Slate, SlateState, Slatepack,
+	SlatepackAddress, WalletLCProvider,
 };
+use crate::libwallet::{wallet_lock, WalletHandle};
 use crate::util::secp::key::SecretKey;
-use crate::util::{Mutex, ZeroingString};
+use crate::util::secp::pedersen::Commitment;
+use crate::util::{Mutex, ToHex, ZeroingString};
 use crate::{controller, display};
+use grin_tor::ov3::OnionV3Address;
 
 use qr_code::QrCode;
 use serde_json as json;
@@ -52,7 +58,7 @@ fn show_recovery_phrase(phrase: ZeroingString) {
 /// Arguments common to all wallet commands
 #[derive(Clone)]
 pub struct GlobalArgs {
-	pub account: String,
+	pub account: Option<String>,
 	pub api_secret: Option<String>,
 	pub node_api_secret: Option<String>,
 	pub show_spent: bool,
@@ -119,7 +125,7 @@ where
 	Ok(())
 }
 
-pub fn rewind_hash<'a, L, C, K>(
+pub fn rewind_hash<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<&SecretKey>,
 ) -> Result<(), Error>
@@ -158,7 +164,7 @@ where
 	let tip_height = owner_api.node_height(None)?.height;
 	let start_height = match args.backwards_from_tip {
 		Some(b) => tip_height.saturating_sub(b),
-		None => args.start_height.unwrap_or_else(|| 1),
+		None => args.start_height.unwrap_or(1),
 	};
 	warn!(
 		"Starting view wallet output scan from height {} ...",
@@ -183,6 +189,36 @@ where
 	}
 }
 
+/// Background HTTP listener
+pub struct Listener {
+	stop: tokio::sync::watch::Sender<bool>,
+	thread: Option<thread::JoinHandle<Result<(), Error>>>,
+}
+
+impl Listener {
+	/// Stop the listener and wait for its thread
+	pub fn stop(&mut self) -> Result<(), Error> {
+		let _ = self.stop.send(true);
+		self.join()
+	}
+
+	fn join(&mut self) -> Result<(), Error> {
+		match self.thread.take() {
+			Some(thread) => thread.join().map_err(|_| Error::ListenerError)?,
+			None => Ok(()),
+		}
+	}
+}
+
+impl Drop for Listener {
+	fn drop(&mut self) {
+		if let Err(e) = self.stop() {
+			error!("Unable to stop listener: {}", e);
+		}
+	}
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn listen<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Arc<Mutex<Option<SecretKey>>>,
@@ -190,7 +226,7 @@ pub fn listen<L, C, K>(
 	bridge: Option<String>,
 	use_tor: Option<bool>,
 	g_args: &GlobalArgs,
-	cli_mode: bool,
+	background: Option<&mut Option<Listener>>,
 	test_mode: bool,
 ) -> Result<(), Error>
 where
@@ -198,6 +234,16 @@ where
 	C: NodeClient + 'static,
 	K: keychain::Keychain + 'static,
 {
+	if background
+		.as_deref()
+		.and_then(Option::as_ref)
+		.and_then(|listener| listener.thread.as_ref())
+		.is_some_and(|thread| !thread.is_finished())
+	{
+		return Err(Error::ListenerError);
+	}
+	let (stop, stop_rx) = tokio::sync::watch::channel(false);
+	let stop_rx = background.is_some().then_some(stop_rx);
 	let wallet_inst = owner_api.wallet_inst.clone();
 	let config_path = owner_api.config_path();
 	let g_args = g_args.clone();
@@ -213,21 +259,24 @@ where
 				&config.api_listen_addr(),
 				g_args.tls_conf.clone(),
 				test_mode,
+				stop_rx,
 			);
-			if let Err(e) = res {
+			if let Err(ref e) = res {
 				error!("Error starting listener: {}", e);
 			}
-		});
-	if let Ok(t) = api_thread {
-		if !cli_mode {
-			let r = t.join();
-			if let Err(_) = r {
-				error!("Error starting listener");
-				return Err(Error::ListenerError);
-			}
-		}
+			res.map_err(Error::from)
+		})
+		.map_err(|_| Error::ListenerError)?;
+	let mut listener = Listener {
+		stop,
+		thread: Some(api_thread),
+	};
+	if let Some(slot) = background {
+		*slot = Some(listener);
+		Ok(())
+	} else {
+		listener.join()
 	}
-	Ok(())
 }
 
 pub fn owner_api<L, C, K>(
@@ -263,6 +312,8 @@ where
 /// Arguments for account command
 pub struct AccountArgs {
 	pub create: Option<String>,
+	pub minimum_confirmations: u64,
+	pub active: Option<String>,
 }
 
 pub fn account<L, C, K>(
@@ -275,20 +326,7 @@ where
 	C: NodeClient + 'static,
 	K: keychain::Keychain + 'static,
 {
-	if args.create.is_none() {
-		let res = {
-			let acct_mappings = owner_api.accounts(keychain_mask)?;
-			// give logging thread a moment to catch up
-			thread::sleep(Duration::from_millis(200));
-			display::accounts(acct_mappings);
-			Ok(())
-		};
-		if let Err(e) = res {
-			error!("Error listing accounts: {}", e);
-			return Err(Error::LibWallet(e));
-		}
-	} else {
-		let label = args.create.unwrap();
+	if let Some(label) = args.create {
 		let res = {
 			owner_api.create_account_path(keychain_mask, &label)?;
 			thread::sleep(Duration::from_millis(200));
@@ -298,6 +336,31 @@ where
 		if let Err(e) = res {
 			thread::sleep(Duration::from_millis(200));
 			error!("Error creating account '{}': {}", label, e);
+			return Err(Error::LibWallet(e));
+		}
+	} else if let Some(label) = args.active {
+		let res = {
+			owner_api.set_active_account(keychain_mask, &label)?;
+			thread::sleep(Duration::from_millis(200));
+			info!("Account: '{}' set as active!", label);
+			Ok(())
+		};
+		if let Err(e) = res {
+			thread::sleep(Duration::from_millis(200));
+			error!("Error setting account '{}' as active: {}", label, e);
+			return Err(Error::LibWallet(e));
+		}
+	} else {
+		let res = {
+			let acct_mappings =
+				owner_api.accounts_info(keychain_mask, args.minimum_confirmations)?;
+			// give logging thread a moment to catch up
+			thread::sleep(Duration::from_millis(200));
+			display::accounts(acct_mappings);
+			Ok(())
+		};
+		if let Err(e) = res {
+			error!("Error listing accounts: {}", e);
 			return Err(Error::LibWallet(e));
 		}
 	}
@@ -322,9 +385,11 @@ pub struct SendArgs {
 	pub payment_proof_address: Option<String>,
 	pub ttl_blocks: Option<u64>,
 	pub skip_tor: Option<bool>,
+	pub cancel_on_failure: bool,
 	pub outfile: Option<String>,
 	pub bridge: Option<String>,
 	pub slatepack_qr: bool,
+	pub address_index: Option<SlatepackAddressIndex>,
 }
 
 fn max_retry_args(mut init_args: InitTxArgs, amount: u64, max_inputs: u32) -> InitTxArgs {
@@ -346,9 +411,67 @@ pub fn send<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<&SecretKey>,
 	args: SendArgs,
-	mut tor_config: TorConfig,
+	tor_config: TorWalletConfig,
 	dark_scheme: bool,
 	test_mode: bool,
+) -> Result<(), Error>
+where
+	L: WalletLCProvider<'static, C, K> + 'static,
+	C: NodeClient + 'static,
+	K: keychain::Keychain + 'static,
+{
+	send_impl(
+		owner_api,
+		keychain_mask,
+		args,
+		tor_config,
+		dark_scheme,
+		test_mode,
+		None,
+	)
+}
+
+pub fn send_to_account<L, C, K>(
+	owner_api: &mut Owner<L, C, K>,
+	keychain_mask: Option<&SecretKey>,
+	args: SendArgs,
+	tor_config: TorWalletConfig,
+	dark_scheme: bool,
+	account: &str,
+	payment_proof: bool,
+) -> Result<(), Error>
+where
+	L: WalletLCProvider<'static, C, K> + 'static,
+	C: NodeClient + 'static,
+	K: keychain::Keychain + 'static,
+{
+	if !owner_api
+		.accounts(keychain_mask)?
+		.iter()
+		.any(|a| a.label == account)
+	{
+		return Err(libwallet::Error::UnknownAccountLabel(account.to_owned()).into());
+	}
+
+	send_impl(
+		owner_api,
+		keychain_mask,
+		args,
+		tor_config,
+		dark_scheme,
+		false,
+		Some((account, payment_proof)),
+	)
+}
+
+fn send_impl<L, C, K>(
+	owner_api: &mut Owner<L, C, K>,
+	keychain_mask: Option<&SecretKey>,
+	args: SendArgs,
+	mut tor_config: TorWalletConfig,
+	dark_scheme: bool,
+	test_mode: bool,
+	account: Option<(&str, bool)>,
 ) -> Result<(), Error>
 where
 	L: WalletLCProvider<'static, C, K> + 'static,
@@ -362,6 +485,18 @@ where
 			.as_deref()
 			.map(SlatepackAddress::try_from)
 			.transpose()?
+	};
+
+	let transfer = |init_args: InitTxArgs| match account {
+		Some((account, payment_proof)) => owner_api.send_to_account(
+			keychain_mask,
+			init_args,
+			account,
+			payment_proof,
+			false,
+			args.fluff,
+		),
+		None => owner_api.init_send_tx(keychain_mask, init_args),
 	};
 
 	let mut slate = Slate::blank(2, false);
@@ -396,9 +531,10 @@ where
 					selection_strategy_is_use_all: strategy == "all",
 					refresh_outputs_from_node: !info_updated,
 					estimate_only: Some(true),
+					address_index: args.address_index,
 					..Default::default()
 				};
-				let result = owner_api.init_send_tx(keychain_mask, init_args.clone());
+				let result = transfer(init_args.clone());
 				let slate = match result {
 					Ok(s) => s,
 					Err(e) => match e {
@@ -407,13 +543,13 @@ where
 							if args.use_max_amount {
 								amount = a;
 								init_args = max_retry_args(init_args, amount, max_inputs);
-								owner_api.init_send_tx(keychain_mask, init_args)?
+								transfer(init_args)?
 							} else {
-								return Err(grin_wallet_libwallet::Error::from(e));
+								return Err(e);
 							}
 						}
 						_ => {
-							return Err(grin_wallet_libwallet::Error::from(e));
+							return Err(e);
 						}
 					},
 				};
@@ -440,27 +576,24 @@ where
 			payment_proof_recipient_address,
 			ttl_blocks: args.ttl_blocks,
 			late_lock: Some(args.late_lock),
+			address_index: args.address_index,
 			..Default::default()
 		};
-		let init_send_tx = |init_args: InitTxArgs| -> Result<Slate, libwallet::Error> {
-			let result = owner_api.init_send_tx(keychain_mask, init_args.clone());
-			let slate = match result {
-				Ok(s) => {
-					info!(
-						"Tx created: {} grin to {} (strategy '{}')",
-						core::amount_to_hr_string(init_args.amount, false),
-						dest.as_ref()
-							.map(ToString::to_string)
-							.unwrap_or_else(|| "no destination".to_string()),
-						args.selection_strategy,
-					);
-					s
-				}
-				Err(e) => return Err(e),
-			};
+		let send = |init_args: InitTxArgs| -> Result<Slate, libwallet::Error> {
+			let amount = init_args.amount;
+			let slate = transfer(init_args)?;
+			info!(
+				"Tx created: {} grin to {} (strategy '{}')",
+				core::amount_to_hr_string(amount, false),
+				account
+					.map(|(name, _)| name.to_owned())
+					.or_else(|| dest.as_ref().map(ToString::to_string))
+					.unwrap_or_else(|| "no destination".to_string()),
+				args.selection_strategy,
+			);
 			Ok(slate)
 		};
-		slate = match init_send_tx(init_args.clone()) {
+		slate = match send(init_args.clone()) {
 			Ok(s) => s,
 			Err(e) => match e {
 				libwallet::Error::BigAmountError(a, _fee, max_inputs) => {
@@ -468,7 +601,7 @@ where
 					if args.use_max_amount {
 						amount = a;
 						init_args = max_retry_args(init_args, amount, max_inputs);
-						init_send_tx(init_args).map_err(|e| {
+						send(init_args).map_err(|e| {
 							info!("Tx not created: {}", e);
 							Error::from(e)
 						})?
@@ -489,11 +622,28 @@ where
 		return Ok(());
 	}
 
+	if let Some((account, _)) = account {
+		if let Err(e) = owner_api.post_tx(keychain_mask, &slate, args.fluff) {
+			error!(
+				"Tx {} is finalized and stored, but posting failed: {}. Check its status before using repost or cancel",
+				slate.id, e
+			);
+			return Err(e.into());
+		}
+		println!("Tx sent to account {}", account);
+		return Ok(());
+	}
+
 	if let Some(b) = args.bridge.clone() {
-		tor_config.bridge.bridge_line = Some(b);
+		tor_config.set_bridge(b);
 	}
 
 	let output_sp = |owner_api: &mut Owner<L, C, K>, lock_outputs: bool| -> Result<(), Error> {
+		let sender_index = {
+			wallet_lock!(owner_api.wallet_inst, w);
+			let context = w.get_private_context(keychain_mask, slate.id.as_bytes())?;
+			context.payment_proof_derivation_index
+		};
 		Ok(output_slatepack(
 			owner_api,
 			keychain_mask,
@@ -503,6 +653,7 @@ where
 			lock_outputs,
 			false,
 			args.slatepack_qr,
+			sender_index,
 		)?)
 	};
 
@@ -516,7 +667,7 @@ where
 	}
 
 	let dest = dest.as_ref().unwrap();
-	let res = try_slatepack_sync_workflow(&slate, dest, Some(tor_config), None, false);
+	let res = try_slatepack_sync_workflow(&slate, dest, &tor_config, false);
 
 	match res {
 		Ok(s) => {
@@ -534,6 +685,15 @@ where
 		}
 		Err(e) => {
 			error!("Error sending slate sync: {}", e);
+			if should_cancel_failed_send(&e, args.cancel_on_failure, args.late_lock) {
+				owner::cancel_failed_send(owner_api.wallet_inst.clone(), keychain_mask, slate.id)
+					.map_err(|e| libwallet::Error::AutoCancelFailed(slate.id, e.to_string()))?;
+				println!("Tx {} cancelled, outputs unlocked.", slate.id);
+				return Err(Error::GenericError(format!(
+					"Sending over Tor failed: {}",
+					e
+				)));
+			}
 			output_sp(owner_api, false)?;
 			if !args.late_lock {
 				println!(
@@ -546,6 +706,7 @@ where
 	Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn output_slatepack<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<&SecretKey>,
@@ -555,6 +716,7 @@ pub fn output_slatepack<L, C, K>(
 	lock: bool,
 	finalizing: bool,
 	show_qr: bool,
+	sender_index: Option<SlatepackAddressIndex>,
 ) -> Result<(), libwallet::Error>
 where
 	L: WalletLCProvider<'static, C, K> + 'static,
@@ -567,7 +729,8 @@ where
 		Some(a) => vec![a],
 		None => vec![],
 	};
-	let message = owner_api.create_slatepack_message(keychain_mask, &slate, Some(0), recipients)?;
+	let message =
+		owner_api.create_slatepack_message(keychain_mask, slate, sender_index, recipients)?;
 	let tld = owner_api.get_top_level_directory()?;
 
 	// create a directory to which files will be output
@@ -579,12 +742,12 @@ where
 	};
 
 	if lock {
-		owner_api.tx_lock_outputs(keychain_mask, &slate)?;
+		owner_api.tx_lock_outputs(keychain_mask, slate)?;
 	}
 
 	println!("{}", out_file_name);
 	let mut output = File::create(out_file_name.clone())?;
-	output.write_all(&message.as_bytes())?;
+	output.write_all(message.as_bytes())?;
 	output.sync_all()?;
 
 	println!();
@@ -641,51 +804,39 @@ where
 	C: NodeClient + 'static,
 	K: keychain::Keychain + 'static,
 {
-	let mut ret_address = None;
-	let slate = match filename {
+	let (slate, sender_address) = match filename {
 		Some(f) => {
 			// otherwise, get slate from slatepack
-			let dec_key = owner_api.get_slatepack_secret_key(keychain_mask, 0)?;
-			let packer = Slatepacker::new(SlatepackerArgs {
-				sender: None,
-				recipients: vec![],
-				dec_key: Some(&dec_key),
-			});
-			let pts = PathToSlatepack::new(f.into(), &packer, true);
-			let sl = Some(pts.get_tx()?.0);
-			ret_address = pts.get_slatepack(true)?.sender;
-			sl
+			let data = get_slatepack_file_contents(&f.into())?;
+			let sp = deserialize_slatepack(
+				&data,
+				owner_api.wallet_inst.clone(),
+				keychain_mask,
+				vec![SlatepackAddressIndex(0)],
+			)?;
+			let sl = sp.get_slate()?;
+			(sl, sp.sender)
 		}
-		None => None,
-	};
-
-	let slate = match slate {
-		Some(s) => s,
 		None => {
 			// try and parse directly from input_slatepack_message
 			match message {
 				Some(message) => {
-					let slate = owner_api.slate_from_slatepack_message(
+					let sp = owner_api.decode_slatepack_message(
 						keychain_mask,
 						message.clone(),
-						vec![0],
+						vec![SlatepackAddressIndex(0)],
 					)?;
-					let slatepack = owner_api.decode_slatepack_message(
-						keychain_mask,
-						message.clone(),
-						vec![0],
-					)?;
-					ret_address = slatepack.sender;
-					slate
+					let sl = sp.get_slate()?;
+					(sl, sp.sender)
 				}
 				None => {
 					let msg = "No slate provided via file or direct input";
-					return Err(Error::GenericError(msg.into()).into());
+					return Err(Error::GenericError(msg.into()));
 				}
 			}
 		}
 	};
-	Ok((slate, ret_address))
+	Ok((slate, sender_address))
 }
 
 /// Receive command argument
@@ -702,9 +853,8 @@ pub struct ReceiveArgs {
 pub fn receive<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<&SecretKey>,
-	g_args: &GlobalArgs,
 	args: ReceiveArgs,
-	mut tor_config: TorConfig,
+	mut tor_config: TorWalletConfig,
 	test_mode: bool,
 ) -> Result<(), Error>
 where
@@ -738,13 +888,10 @@ where
 		_ => {}
 	}
 
-	let km = match keychain_mask.as_ref() {
-		None => None,
-		Some(&m) => Some(m.to_owned()),
-	};
+	let km = keychain_mask.as_ref().map(|&m| m.to_owned());
 
 	if let Some(b) = args.bridge {
-		tor_config.bridge.bridge_line = Some(b);
+		tor_config.set_bridge(b);
 	}
 
 	controller::foreign_single_use(
@@ -752,7 +899,7 @@ where
 		owner_api.config_path(),
 		km,
 		|api| {
-			slate = api.receive_tx(&slate, Some(&g_args.account), None)?;
+			slate = api.receive_tx(&slate, None, None)?;
 			Ok(())
 		},
 	)?;
@@ -767,6 +914,7 @@ where
 			false,
 			false,
 			args.slatepack_qr,
+			None,
 		)?)
 	};
 
@@ -776,14 +924,13 @@ where
 	}
 
 	let dest = ret_address.as_ref().unwrap();
-	let res = try_slatepack_sync_workflow(&slate, dest, Some(tor_config), None, true);
+	let res = try_slatepack_sync_workflow(&slate, dest, &tor_config, true);
 
 	match res {
 		Ok(s) => {
 			// Update slate state.
 			{
-				let mut w_lock = owner_api.wallet_inst.lock();
-				let w = w_lock.lc_provider()?.wallet_inst()?;
+				wallet_lock!(owner_api.wallet_inst, w);
 				let parent_key_id = w.parent_key_id();
 				match update_tx_slate_state(w, keychain_mask, &parent_key_id, &s) {
 					Ok(_) => {}
@@ -805,65 +952,59 @@ where
 	Ok(())
 }
 
+pub fn read_slatepack(args: ReceiveArgs) -> Result<Slatepack, Error> {
+	let data = match args.input_file {
+		Some(f) => get_slatepack_file_contents(&f.into())?,
+		None => match args.input_slatepack_message {
+			Some(message) => message.into_bytes(),
+			None => return Err(Error::ArgumentError("Invalid Slatepack Input".into())),
+		},
+	};
+	Ok(owner::parse_slatepack(&data)?)
+}
+
 pub fn unpack<L, C, K>(
-	owner_api: &mut Owner<L, C, K>,
+	wallet_inst: WalletHandle<'static, L, C, K>,
 	keychain_mask: Option<&SecretKey>,
-	args: ReceiveArgs,
+	mut slatepack: Slatepack,
 ) -> Result<(), Error>
 where
 	L: WalletLCProvider<'static, C, K> + 'static,
 	C: NodeClient + 'static,
 	K: keychain::Keychain + 'static,
 {
-	let mut slatepack = match args.input_file {
-		Some(f) => {
-			let packer = Slatepacker::new(SlatepackerArgs {
-				sender: None,
-				recipients: vec![],
-				dec_key: None,
-			});
-			PathToSlatepack::new(f.into(), &packer, true).get_slatepack(false)?
-		}
-		None => match args.input_slatepack_message {
-			Some(mes) => owner_api.decode_slatepack_message(keychain_mask, mes, vec![])?,
-			None => {
-				return Err(Error::ArgumentError("Invalid Slatepack Input".into()).into());
-			}
-		},
-	};
 	println!();
 	println!("SLATEPACK CONTENTS");
 	println!("------------------");
 	println!("{}", slatepack);
 	println!("------------------");
 
-	let packer = Slatepacker::new(SlatepackerArgs {
-		sender: None,
-		recipients: vec![],
-		dec_key: None,
-	});
-
 	if slatepack.mode == 1 {
-		let dec_key = owner_api.get_slatepack_secret_key(keychain_mask, 0)?;
-		match slatepack.try_decrypt_payload(Some(&dec_key)) {
-			Ok(_) => {
+		match decrypt_slatepack(
+			&mut slatepack,
+			wallet_inst,
+			keychain_mask,
+			vec![SlatepackAddressIndex(0)],
+		)
+		.and_then(|_| slatepack.get_slate())
+		{
+			Ok(s) => {
 				println!("Slatepack is encrypted for this wallet");
 				println!();
 				println!("DECRYPTED SLATEPACK");
 				println!("-------------------");
 				println!("{}", slatepack);
-				let slate = packer.get_slate(&slatepack)?;
 				println!();
 				println!("DECRYPTED SLATE");
 				println!("---------------");
-				println!("{}", slate);
+				println!("{}", s);
 			}
 			Err(_) => {
 				println!("Slatepack payload cannot be decrypted by this wallet");
 			}
 		}
 	} else {
-		let slate = packer.get_slate(&slatepack)?;
+		let slate = slatepack.get_slate()?;
 		println!("Slatepack is not encrypted");
 		println!();
 		println!("SLATE");
@@ -894,7 +1035,7 @@ where
 	C: NodeClient + 'static,
 	K: keychain::Keychain + 'static,
 {
-	let (mut slate, _ret_address) = parse_slatepack(
+	let (mut slate, _) = parse_slatepack(
 		owner_api,
 		keychain_mask,
 		args.input_file.clone(),
@@ -926,10 +1067,7 @@ where
 	let is_invoice = slate.state == SlateState::Invoice2;
 
 	if is_invoice {
-		let km = match keychain_mask.as_ref() {
-			None => None,
-			Some(&m) => Some(m.to_owned()),
-		};
+		let km = keychain_mask.as_ref().map(|&m| m.to_owned());
 		controller::foreign_single_use(
 			owner_api.wallet_inst.clone(),
 			owner_api.config_path(),
@@ -968,6 +1106,7 @@ where
 		false,
 		true,
 		args.slatepack_qr,
+		None,
 	)?;
 
 	Ok(())
@@ -977,11 +1116,11 @@ where
 pub struct IssueInvoiceArgs {
 	/// Slatepack address
 	pub dest: Option<String>,
-	/// issue invoice tx args
+	/// Issue invoice tx args
 	pub issue_args: IssueInvoiceTxArgs,
-	/// output file override
+	/// Output file override
 	pub outfile: Option<String>,
-	/// show slatepack as QR code
+	/// Show slatepack as QR code
 	pub slatepack_qr: bool,
 }
 
@@ -1002,8 +1141,13 @@ where
 		.transpose()?;
 	let issue_args = args.issue_args.clone();
 
-	let slate = owner_api.issue_invoice_tx(keychain_mask, issue_args)?;
+	let slate = owner_api.issue_invoice_tx(keychain_mask, issue_args.clone())?;
 
+	let sender_index = {
+		wallet_lock!(owner_api.wallet_inst, w);
+		let context = w.get_private_context(keychain_mask, slate.id.as_bytes())?;
+		context.payment_proof_derivation_index
+	};
 	output_slatepack(
 		owner_api,
 		keychain_mask,
@@ -1013,6 +1157,7 @@ where
 		false,
 		false,
 		args.slatepack_qr,
+		sender_index,
 	)?;
 	Ok(())
 }
@@ -1036,7 +1181,7 @@ pub struct ProcessInvoiceArgs {
 pub fn process_invoice<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<&SecretKey>,
-	mut tor_config: TorConfig,
+	mut tor_config: TorWalletConfig,
 	args: ProcessInvoiceArgs,
 	dark_scheme: bool,
 	test_mode: bool,
@@ -1083,6 +1228,7 @@ where
 			})
 			.collect::<Result<Vec<_>, libwallet::Error>>()?;
 		display::estimate(slate.amount, strategies, dark_scheme);
+		return Ok(());
 	} else {
 		let init_args = InitTxArgs {
 			src_acct_name: None,
@@ -1113,29 +1259,31 @@ where
 	}
 
 	if let Some(b) = args.bridge {
-		tor_config.bridge.bridge_line = Some(b);
+		tor_config.set_bridge(b);
 	}
 
-	let output_sp = || -> Result<(), Error> {
+	let output_sp = |owner_api: &mut Owner<L, C, K>, lock_outputs: bool| -> Result<(), Error> {
 		Ok(output_slatepack(
 			owner_api,
 			keychain_mask,
 			&slate,
 			ret_address.clone(),
 			args.outfile,
-			true,
+			lock_outputs,
 			false,
 			args.slatepack_qr,
+			None,
 		)?)
 	};
 
 	let can_send = tor_config.send_tor(args.skip_tor);
 	if test_mode || !can_send || ret_address.is_none() {
-		return output_sp();
+		return output_sp(owner_api, true);
 	}
 
+	owner_api.tx_lock_outputs(keychain_mask, &slate)?;
 	let dest = ret_address.as_ref().unwrap();
-	let res = try_slatepack_sync_workflow(&slate, dest, Some(tor_config), None, true);
+	let res = try_slatepack_sync_workflow(&slate, dest, &tor_config, true);
 
 	match res {
 		Ok(s) => {
@@ -1158,7 +1306,11 @@ where
 		}
 		Err(e) => {
 			error!("Error sending slate sync: {}", e);
-			output_sp()?;
+			println!(
+				"Outputs are locked. Check payment status before using `cancel -t {}`",
+				slate.id
+			);
+			output_sp(owner_api, false)?;
 		}
 	}
 	Ok(())
@@ -1172,7 +1324,6 @@ pub struct InfoArgs {
 pub fn info<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<&SecretKey>,
-	g_args: &GlobalArgs,
 	args: InfoArgs,
 	dark_scheme: bool,
 ) -> Result<(), Error>
@@ -1184,8 +1335,9 @@ where
 	let updater_running = owner_api.updater_running.load(Ordering::Relaxed);
 	let (validated, wallet_info) =
 		owner_api.retrieve_summary_info(keychain_mask, true, args.minimum_confirmations)?;
+	let account = account_label(owner_api)?;
 	display::info(
-		&g_args.account,
+		&account,
 		&wallet_info,
 		validated || updater_running,
 		dark_scheme,
@@ -1208,8 +1360,9 @@ where
 	let res = owner_api.node_height(keychain_mask)?;
 	let (validated, outputs) =
 		owner_api.retrieve_outputs(keychain_mask, g_args.show_spent, true, None)?;
+	let account = account_label(owner_api)?;
 	display::outputs(
-		&g_args.account,
+		&account,
 		res.height,
 		validated || updater_running,
 		outputs,
@@ -1228,7 +1381,6 @@ pub struct TxsArgs {
 pub fn txs<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<&SecretKey>,
-	g_args: &GlobalArgs,
 	args: TxsArgs,
 	dark_scheme: bool,
 ) -> Result<(), Error>
@@ -1242,13 +1394,14 @@ where
 	// Note advanced query args not currently supported by command line client
 	let (validated, txs) =
 		owner_api.retrieve_txs(keychain_mask, true, args.id, args.tx_slate_id, None)?;
-	let include_status = !args.id.is_some() && !args.tx_slate_id.is_some();
+	let include_status = args.id.is_none() && args.tx_slate_id.is_none();
 	// If view count is specified, restrict the TX list to `txs.len() - count`
 	let first_tx = args
 		.count
 		.map_or(0, |c| txs.len().saturating_sub(c as usize));
+	let account = account_label(owner_api)?;
 	display::txs(
-		&g_args.account,
+		&account,
 		res.height,
 		validated || updater_running,
 		&txs[first_tx..],
@@ -1274,7 +1427,7 @@ where
 	if id.is_some() {
 		let (_, outputs) = owner_api.retrieve_outputs(keychain_mask, true, false, id)?;
 		display::outputs(
-			&g_args.account,
+			&account,
 			res.height,
 			validated || updater_running,
 			outputs,
@@ -1306,7 +1459,7 @@ where
 	C: NodeClient + 'static,
 	K: keychain::Keychain + 'static,
 {
-	let (slate, _ret_address) = parse_slatepack(
+	let (slate, _) = parse_slatepack(
 		owner_api,
 		keychain_mask,
 		args.input_file,
@@ -1438,7 +1591,7 @@ where
 	let tip_height = owner_api.node_height(keychain_mask)?.height;
 	let start_height = match args.backwards_from_tip {
 		Some(b) => tip_height.saturating_sub(b),
-		None => args.start_height.unwrap_or_else(|| 1),
+		None => args.start_height.unwrap_or(1),
 	};
 	warn!("Starting output scan from height {} ...", start_height);
 	let result = owner_api.scan(keychain_mask, Some(start_height), args.delete_unconfirmed);
@@ -1454,10 +1607,9 @@ where
 	}
 }
 
-/// Payment Proof Address
+/// Show wallet's slatepack address.
 pub fn address<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
-	g_args: &GlobalArgs,
 	keychain_mask: Option<&SecretKey>,
 ) -> Result<(), Error>
 where
@@ -1465,14 +1617,28 @@ where
 	C: NodeClient + 'static,
 	K: keychain::Keychain + 'static,
 {
-	// Just address at derivation index 0 for now
-	let address = owner_api.get_slatepack_address(keychain_mask, 0)?;
+	// Just address at derivation index 0 for now,
+	// cause sender encrypts message for address,
+	// and we don't know its derivation path index.
+	let address = owner_api.get_slatepack_address(keychain_mask, SlatepackAddressIndex(0))?;
+	let account = account_label(owner_api)?;
 	println!();
-	println!("Address for account - {}", g_args.account);
+	println!("Address for account - {}", account);
 	println!("-------------------------------------");
 	println!("{}", address);
 	println!();
 	Ok(())
+}
+
+/// Get current account label.
+fn account_label<L, C, K>(owner_api: &mut Owner<L, C, K>) -> Result<String, Error>
+where
+	L: WalletLCProvider<'static, C, K> + 'static,
+	C: NodeClient + 'static,
+	K: keychain::Keychain + 'static,
+{
+	wallet_lock!(owner_api.wallet_inst, w);
+	Ok(w.active_account().label)
 }
 
 /// Proof Export Args
@@ -1574,6 +1740,142 @@ where
 			error!("Proof not valid: {}", e);
 			Err(Error::from(e))
 		}
+	}
+}
+
+pub struct MwixnetArgs {
+	pub server: OnionV3Address,
+	pub output: MwixnetOutput,
+	pub minimum_confirmations: u64,
+	pub params: MixnetReqCreationParams,
+}
+
+pub enum MwixnetOutput {
+	Commitment(Commitment),
+	MinimumAmount(u64),
+	Max,
+}
+
+fn confirm_mwixnet_response(
+	response: Result<Option<String>, libwallet::Error>,
+	tx_id: u32,
+) -> Result<(), Error> {
+	let message = match response {
+		Ok(None) => {
+			println!("MWixnet request accepted (transaction {})", tx_id);
+			return Ok(());
+		}
+		Ok(Some(message)) => format!("MWixnet rejected the request: {}", message),
+		Err(error) => error.to_string(),
+	};
+	// The server may already have accepted the request
+	Err(Error::GenericError(format!(
+		"{}. Output remains locked as transaction {}. The server may already have accepted \
+         the request. To cancel manually, use `cancel -i {}`.",
+		message, tx_id, tx_id
+	)))
+}
+
+pub fn mwixnet<L, C, K>(
+	owner_api: &mut Owner<L, C, K>,
+	keychain_mask: Option<&SecretKey>,
+	args: MwixnetArgs,
+) -> Result<(), Error>
+where
+	L: WalletLCProvider<'static, C, K> + 'static,
+	C: NodeClient + 'static,
+	K: keychain::Keychain + 'static,
+{
+	let height = owner_api.node_height(keychain_mask)?.height;
+	let (refreshed, outputs) = owner_api.retrieve_outputs(keychain_mask, false, true, None)?;
+	if !refreshed {
+		return Err(Error::GenericError(
+			"Could not refresh wallet outputs. MWixnet request was not created".to_string(),
+		));
+	}
+	let eligible = |output: &&OutputCommitMapping| {
+		output
+			.output
+			.eligible_to_spend(height, args.minimum_confirmations.max(1))
+	};
+	let output = match &args.output {
+		MwixnetOutput::Commitment(commitment) => outputs
+			.iter()
+			.find(|output| output.commit == *commitment && eligible(output)),
+		MwixnetOutput::MinimumAmount(amount) => outputs
+			.iter()
+			.filter(eligible)
+			.filter(|output| output.output.value >= *amount)
+			.min_by_key(|output| output.output.value),
+		MwixnetOutput::Max => outputs
+			.iter()
+			.filter(eligible)
+			.max_by_key(|output| output.output.value),
+	}
+	.ok_or_else(|| Error::GenericError("No eligible MWixnet output was found".to_string()))?;
+	let commitment = output.commit;
+	println!(
+		"Selected MWixnet output {} with value {}",
+		commitment.to_hex(),
+		core::amount_to_hr_string(output.output.value, false)
+	);
+
+	let creation = owner_api.create_mwixnet_req(keychain_mask, &args.params, &commitment, true)?;
+	match creation.tx_id {
+		None => Err(Error::GenericError(
+			"MWixnet request was created without locking its output".to_string(),
+		)),
+		Some(tx_id) => {
+			let res = owner_api.send_mwixnet_req(&creation.request, args.server);
+			confirm_mwixnet_response(res, tx_id)
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::confirm_mwixnet_response;
+
+	#[test]
+	fn listener_drop() {
+		let (stop, mut rx) = tokio::sync::watch::channel(false);
+		let (done_tx, done_rx) = std::sync::mpsc::channel();
+		let thread = std::thread::spawn(move || {
+			let runtime = tokio::runtime::Builder::new_current_thread()
+				.build()
+				.unwrap();
+			runtime.block_on(rx.wait_for(|stop| *stop)).unwrap();
+			done_tx.send(()).unwrap();
+			Ok(())
+		});
+		drop(super::Listener {
+			stop,
+			thread: Some(thread),
+		});
+		assert_eq!(done_rx.try_recv(), Ok(()));
+	}
+
+	#[test]
+	fn mwixnet_response_reports_uncertain_transactions_as_locked() {
+		assert!(confirm_mwixnet_response(Ok(None), 3).is_ok());
+		let error =
+			confirm_mwixnet_response(Ok(Some("invalid response".to_string())), 3).unwrap_err();
+		assert!(error
+			.to_string()
+			.contains("remains locked as transaction 3"));
+		assert!(error.to_string().contains("cancel -i 3"));
+		let error = confirm_mwixnet_response(
+			Err(super::libwallet::Error::GenericError(
+				"transport failed".into(),
+			)),
+			4,
+		)
+		.unwrap_err()
+		.to_string();
+		assert!(error.contains("transport failed"));
+		assert!(error.contains("remains locked as transaction 4"));
+		assert!(error.contains("cancel -i 4"));
+		assert!(error.contains("may already have accepted"));
 	}
 }
 
