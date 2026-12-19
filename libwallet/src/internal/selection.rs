@@ -518,12 +518,26 @@ where
 			max_tx_weight,
 			amount_includes_fee,
 		);
-		error!(
-			"Transaction weight {}, exceeds global max_tx_weight {}, can send maximum {}, send such amount to yourself for outputs consolidation",
-			tx_weight, max_tx_weight, amount_to_hr_string(max_amount, true)
-		);
-		let fee = tx_fee(max_inputs as usize, 1, 1);
-		return Err(Error::BigAmountError(max_amount, fee, max_inputs));
+		return if max_amount == 0 {
+			let outputs_msg = if change_outputs > 1 {
+				", try reduce outputs amount to change"
+			} else {
+				""
+			};
+			let err_msg = format!(
+				"Transaction weight {}, exceeds global max_tx_weight {}{}",
+				tx_weight, max_tx_weight, outputs_msg
+			);
+			error!("{}", err_msg);
+			Err(Error::GenericError(err_msg))
+		} else {
+			error!(
+				"Transaction weight {}, exceeds global max_tx_weight {}, can send maximum {}, send such amount to yourself for outputs consolidation",
+				tx_weight, max_tx_weight, amount_to_hr_string(max_amount, true)
+			);
+			let fee = tx_fee(max_inputs as usize, 1, 1);
+			Err(Error::BigAmountError(max_amount, fee, max_inputs))
+		};
 	}
 
 	// If original amount includes fee, the new amount should
