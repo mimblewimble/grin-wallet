@@ -221,7 +221,9 @@ impl Slatepack {
 		}
 		self.payload = decrypted.split_off(payload_start);
 		let meta = byte_ser::from_bytes::<SlatepackEncMetadataBin>(&decrypted)
-			.map_err(|_| Error::SlatepackSer)?
+			.map_err(|e| {
+				Error::SlatepackDeser(format!("Error deserializing decrypted slatepack: {}", e))
+			})?
 			.0;
 		self.sender = meta.sender;
 		self.encrypted_meta.recipients = meta.recipients;
@@ -405,16 +407,9 @@ impl Readable for SlatepackBin {
 		let mut bytes_to_payload = reader.read_u32()?;
 
 		let sender = if opt_flags & 0x01 > 0 {
-			let addr = SlatepackAddress::read(reader)?;
-			let len = match addr.encoded_len() {
-				Ok(e) => e as u32,
-				Err(e) => {
-					error!("Cannot parse Slatepack address: {}", e);
-					return Err(ser::Error::CorruptedData);
-				}
-			};
-			bytes_to_payload -= len;
-			Some(addr)
+			let (sender, b) = read_slatepack_addr_data(reader, bytes_to_payload)?;
+			bytes_to_payload = b;
+			Some(sender)
 		} else {
 			None
 		};
@@ -634,19 +629,14 @@ impl Readable for SlatepackEncMetadataBin {
 
 		// optional content flags (2)
 		let opt_flags = reader.read_u16()?;
-		bytes_remaining -= 2;
+		bytes_remaining = bytes_remaining
+			.checked_sub(2)
+			.ok_or(ser::Error::CorruptedData)?;
 
 		let sender = if opt_flags & 0x01 > 0 {
-			let addr = SlatepackAddress::read(reader)?;
-			let len = match addr.encoded_len() {
-				Ok(e) => e as u32,
-				Err(e) => {
-					error!("Cannot parse Slatepack address: {}", e);
-					return Err(ser::Error::CorruptedData);
-				}
-			};
-			bytes_remaining -= len;
-			Some(addr)
+			let (sender, b) = read_slatepack_addr_data(reader, bytes_remaining)?;
+			bytes_remaining = b;
+			Some(sender)
 		} else {
 			None
 		};
@@ -655,17 +645,12 @@ impl Readable for SlatepackEncMetadataBin {
 		if opt_flags & 0x02 > 0 {
 			// number of recipients
 			let count = reader.read_u16()?;
-			bytes_remaining -= 2;
+			bytes_remaining = bytes_remaining
+				.checked_sub(2)
+				.ok_or(ser::Error::CorruptedData)?;
 			for _ in 0..count {
-				let addr = SlatepackAddress::read(reader)?;
-				let len = match addr.encoded_len() {
-					Ok(e) => e as u32,
-					Err(e) => {
-						error!("Cannot parse Slatepack address: {}", e);
-						return Err(ser::Error::CorruptedData);
-					}
-				};
-				bytes_remaining -= len;
+				let (addr, b) = read_slatepack_addr_data(reader, bytes_remaining)?;
+				bytes_remaining = b;
 				recipients.push(addr);
 			}
 		}
@@ -683,8 +668,27 @@ impl Readable for SlatepackEncMetadataBin {
 	}
 }
 
+/// Read slatepack address from buffer.
+fn read_slatepack_addr_data<R: Reader>(
+	reader: &mut R,
+	mut bytes_remaining: u32,
+) -> Result<(SlatepackAddress, u32), ser::Error> {
+	let addr = SlatepackAddress::read(reader)?;
+	let len = match addr.encoded_len() {
+		Ok(e) => e as u32,
+		Err(e) => {
+			error!("Cannot parse Slatepack address: {}", e);
+			return Err(ser::Error::CorruptedData);
+		}
+	};
+	bytes_remaining = bytes_remaining
+		.checked_sub(len)
+		.ok_or(ser::Error::CorruptedData)?;
+	Ok((addr, bytes_remaining))
+}
+
 #[test]
-fn slatepack_bin_basic_ser() -> Result<(), grin_wallet_util::byte_ser::Error> {
+fn slatepack_bin_basic_ser() -> Result<(), byte_ser::Error> {
 	use grin_wallet_util::byte_ser;
 	let mut payload: Vec<u8> = Vec::with_capacity(243);
 	for _ in 0..payload.capacity() {
@@ -964,4 +968,25 @@ fn index_bounds() {
 			Err(Error::SlatepackAddress(_))
 		));
 	}
+}
+
+#[test]
+fn decrypt_bad_length_meta_error() -> Result<(), Error> {
+	let mut cursor = Cursor::new(Vec::<u8>::new());
+	let mut writer = ser::BinWriter::new(&mut cursor, ser::ProtocolVersion(4));
+	// write bad metadata length
+	writer.write_u32(1).unwrap();
+	writer.write_u16(0).unwrap();
+	let buf = cursor.into_inner();
+	let mut cursor = Cursor::new(buf);
+
+	let mut reader = ser::BinReader::new(
+		&mut cursor,
+		ser::ProtocolVersion(4),
+		ser::DeserializationMode::default(),
+	);
+
+	let des_res = SlatepackEncMetadataBin::read(&mut reader);
+	assert!(matches!(des_res, Err(ser::Error::CorruptedData)));
+	Ok(())
 }
