@@ -485,6 +485,11 @@ pub fn parse_send_args(args: &ArgMatches) -> Result<command::SendArgs, ParseErro
 	// change_outputs
 	let change_outputs = parse_required(args, "change_outputs")?;
 	let change_outputs = parse_u64(change_outputs, "change_outputs")? as usize;
+	if change_outputs == 0 {
+		return Err(ParseError::ArgumentError(
+			"Number of outputs to change not be 0".to_string(),
+		));
+	}
 
 	// fluff
 	let fluff = args.is_present("fluff");
