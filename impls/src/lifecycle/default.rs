@@ -198,7 +198,6 @@ where
 		)
 		.map_err(|e| Error::Lifecycle(format!("Error creating wallet seed: {}", e)))?;
 
-		set_owner_permissions(&data_dir);
 		if seed_exists {
 			return Ok(());
 		}
@@ -220,6 +219,9 @@ where
 			None => batch.save_init_status(WalletInitStatus::InitNoScanning)?,
 		};
 		batch.commit()?;
+
+		set_owner_permissions(&data_dir);
+
 		info!("Wallet database backend created at {}", data_dir_name);
 		Ok(())
 	}
