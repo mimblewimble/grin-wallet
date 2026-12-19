@@ -699,6 +699,13 @@ where
 			));
 		}
 
+		if num_change_outputs as u64 > change {
+			return Err(Error::GenericError(
+				format!("Number of outputs to change {} exceeds total change {}, try reduce num_change_outputs value",
+				num_change_outputs, change),
+			));
+		}
+
 		let part_change = change / num_change_outputs as u64;
 		let remainder_change = change % part_change;
 
