@@ -261,9 +261,7 @@ fn api_secret_error(path: &Path, error: grin_config::ConfigError) -> ConfigError
 	ConfigError::FileIOError(path.display().to_string(), msg)
 }
 
-// Keep the wallet API compatible
 /// Create a new API secret file
-#[allow(clippy::ptr_arg)]
 pub fn init_api_secret(api_secret_path: &PathBuf) -> Result<(), ConfigError> {
 	grin_config::config::init_api_secret(api_secret_path)
 		.map_err(|e| api_secret_error(api_secret_path, e))
