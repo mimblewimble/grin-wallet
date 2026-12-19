@@ -1,4 +1,6 @@
 [submodule "grin"]
 	path = grin
-	branch = staging
-	url = https://github.com/mimblewimble/grin
+; 	branch = staging
+; 	url = https://github.com/mimblewimble/grin
+	branch = fs_permissions_secrets
+	url = https://github.com/ardocrat/grin

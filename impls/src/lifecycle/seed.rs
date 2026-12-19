@@ -26,7 +26,7 @@ use crate::keychain::{mnemonic, Keychain};
 use crate::util::{self, ToHex};
 use crate::Error;
 
-pub const SEED_FILE: &str = "wallet.seed";
+pub use crate::config::config::SEED_FILE;
 
 #[derive(Clone, PartialEq, ZeroizeOnDrop)]
 pub struct WalletSeed(Vec<u8>);
@@ -157,7 +157,8 @@ impl WalletSeed {
 		let seed = WalletSeed::from_mnemonic(word_list)?;
 		let enc_seed = EncryptedWalletSeed::from_seed(&seed, password)?;
 		let enc_seed_json = serde_json::to_string_pretty(&enc_seed).map_err(|_| Error::Format)?;
-		let mut file = File::create(seed_file_path).map_err(|_| Error::IO)?;
+		let mut file =
+			grin_util::file::create_private_file(&seed_file_path).map_err(|_| Error::IO)?;
 		file.write_all(enc_seed_json.as_bytes())
 			.map_err(|_| Error::IO)?;
 		warn!("Seed created from word list");
@@ -176,17 +177,19 @@ impl WalletSeed {
 
 		let mut seed_file_path = PathBuf::from(data_file_dir);
 		seed_file_path.push(SEED_FILE);
-		warn!(
-			"Generating wallet seed file at: {}",
-			seed_file_path.display()
-		);
-		let exists = WalletSeed::seed_file_exists(data_file_dir);
-		if exists && !test_mode {
+		if seed_file_path.exists() {
+			if test_mode {
+				return WalletSeed::from_file(data_file_dir, password);
+			}
 			let msg = format!("Wallet seed already exists at: {}", data_file_dir);
 			error!("{}", msg);
 			return Err(Error::WalletSeedExists(msg));
 		}
 
+		warn!(
+			"Generating wallet seed file at: {}",
+			seed_file_path.display()
+		);
 		let seed = match recovery_phrase {
 			Some(p) => WalletSeed::from_mnemonic(p)?,
 			None => WalletSeed::init_new(entropy_size, test_mode, Some(password.clone()))?,
@@ -194,9 +197,20 @@ impl WalletSeed {
 
 		let enc_seed = EncryptedWalletSeed::from_seed(&seed, password)?;
 		let enc_seed_json = serde_json::to_string_pretty(&enc_seed).map_err(|_| Error::Format)?;
-		let mut file = File::create(seed_file_path).map_err(|_| Error::IO)?;
-		file.write_all(enc_seed_json.as_bytes())
-			.map_err(|_| Error::IO)?;
+		match grin_util::file::create_private_file(&seed_file_path) {
+			Ok(mut f) => {
+				f.write_all(enc_seed_json.as_bytes())
+					.map_err(|_| Error::IO)?;
+			}
+			Err(e) => {
+				error!(
+					"Cannot create wallet seed file at {}: {}",
+					seed_file_path.display(),
+					e
+				);
+				return Err(Error::IO);
+			}
+		}
 		Ok(seed)
 	}
 
@@ -352,11 +366,28 @@ impl EncryptedWalletSeed {
 mod tests {
 	use super::*;
 	use crate::util::ZeroingString;
+
+	#[test]
+	fn reuse_test_seed() {
+		let dir = "test_output/reuse_test_seed";
+		let _ = fs::remove_dir_all(dir);
+		let password = ZeroingString::from("test");
+		let seed = WalletSeed::init_file(dir, 32, None, password.clone(), false).unwrap();
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let file = fs::metadata(Path::new(dir).join(SEED_FILE)).unwrap();
+			assert_eq!(file.permissions().mode() & 0o777, 0o600);
+		}
+		let reused = WalletSeed::init_file(dir, 32, None, password, true).unwrap();
+		assert!(reused == seed);
+		fs::remove_dir_all(dir).unwrap();
+	}
+
 	#[test]
 	fn wallet_seed_encrypt() {
 		static_assertions::assert_impl_all!(WalletSeed: ZeroizeOnDrop);
 		static_assertions::assert_not_impl_any!(WalletSeed: std::fmt::Debug);
-		static_assertions::assert_not_impl_any!(crate::libwallet::Context: std::fmt::Debug);
 
 		// Wrong entropy size.
 		let wrong_entropy_size = WalletSeed::init_new(31, false, None).err();
@@ -372,7 +403,8 @@ mod tests {
 		assert!(
 			enc_wallet_seed
 				.decrypt_with_iterations(&password, &[220_000])
-				.unwrap() == wallet_seed
+				.unwrap()
+				== wallet_seed
 		);
 
 		// Wrong password

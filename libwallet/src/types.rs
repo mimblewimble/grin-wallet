@@ -1069,6 +1069,8 @@ mod tests {
 
 	#[test]
 	fn big_context_read() {
+		static_assertions::assert_not_impl_any!(Context: std::fmt::Debug);
+
 		let protocol_ver = ProtocolVersion(3);
 
 		let create_context = || {

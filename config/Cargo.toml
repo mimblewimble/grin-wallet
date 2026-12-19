@@ -23,6 +23,7 @@ lazy_static = "1"
 grin_core = { workspace = true }
 grin_util = { workspace = true }
 grin_tor = { workspace = true }
+grin_config = { workspace = true }
 
 #####
 

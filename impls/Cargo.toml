@@ -39,6 +39,9 @@ grin_util = { workspace = true }
 grin_api = { workspace = true }
 grin_tor = { workspace = true }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-permissions = "0.2.4"
+
 #####
 
 [dev-dependencies]
