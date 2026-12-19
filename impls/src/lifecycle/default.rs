@@ -29,7 +29,7 @@ use grin_wallet_config::config::reload_global_config;
 use std::fs;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
-fn set_wallet_permissions(dir: &Path) {
+fn set_owner_permissions(dir: &Path) {
 	if let Err(e) = grin_util::file::set_owner_permissions(dir) {
 		error!("Cannot set owner permissions for {}: {}", dir.display(), e);
 	}
@@ -198,7 +198,7 @@ where
 		)
 		.map_err(|e| Error::Lifecycle(format!("Error creating wallet seed: {}", e)))?;
 
-		set_wallet_permissions(&data_dir);
+		set_owner_permissions(&data_dir);
 		if seed_exists {
 			return Ok(());
 		}
@@ -240,7 +240,7 @@ where
 		}
 		config::check_for_empty_seed(&data_dir)?;
 
-		set_wallet_permissions(&data_dir);
+		set_owner_permissions(&data_dir);
 
 		let mut wallet: WalletBackend<C, K> =
 			match WalletBackend::new(data_dir_name, self.node_client.clone()) {
@@ -253,8 +253,6 @@ where
 		let wallet_seed = WalletSeed::from_file(data_dir_name, password).map_err(|_| {
 			Error::Lifecycle("Error opening wallet (is password correct?)".to_owned())
 		})?;
-		#[cfg(unix)]
-		set_wallet_permissions(&data_dir.join(config::SEED_FILE));
 		if wallet_seed.is_empty() {
 			warn!("This wallet has an empty seed and its funds are unsafe. Move them to a new wallet.");
 		}
@@ -428,13 +426,24 @@ mod tests {
 		{
 			use std::os::unix::fs::PermissionsExt;
 			let seed = data_dir.join(SEED_FILE);
+			let db = data_dir.join("db/multi_lmdb/data.mdb");
 			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
 			assert!(grin_util::file::has_owner_permissions(&seed).unwrap());
+			assert!(grin_util::file::has_owner_permissions(&db).unwrap());
+
+			let mnemonic = provider.get_mnemonic(None, password.clone()).unwrap();
+			provider
+				.recover_from_mnemonic(mnemonic, password.clone())
+				.unwrap();
+			assert_eq!(fs::metadata(&seed)?.permissions().mode() & 0o777, 0o600);
+
 			fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o777))?;
 			fs::set_permissions(&seed, fs::Permissions::from_mode(0o644))?;
+			fs::set_permissions(&db, fs::Permissions::from_mode(0o644))?;
 			provider.open_wallet(None, password, false, false).unwrap();
 			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
 			assert_eq!(fs::metadata(seed)?.permissions().mode() & 0o777, 0o600);
+			assert_eq!(fs::metadata(db)?.permissions().mode() & 0o777, 0o600);
 		}
 		#[cfg(windows)]
 		{
