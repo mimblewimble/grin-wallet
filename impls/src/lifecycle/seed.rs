@@ -373,6 +373,12 @@ mod tests {
 		let _ = fs::remove_dir_all(dir);
 		let password = ZeroingString::from("test");
 		let seed = WalletSeed::init_file(dir, 32, None, password.clone(), false).unwrap();
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let file = fs::metadata(Path::new(dir).join(SEED_FILE)).unwrap();
+			assert_eq!(file.permissions().mode() & 0o777, 0o600);
+		}
 		let reused = WalletSeed::init_file(dir, 32, None, password, true).unwrap();
 		assert!(reused == seed);
 		fs::remove_dir_all(dir).unwrap();

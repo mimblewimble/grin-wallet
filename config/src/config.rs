@@ -261,13 +261,13 @@ fn api_secret_error(path: &Path, error: grin_config::ConfigError) -> ConfigError
 	ConfigError::FileIOError(path.display().to_string(), msg)
 }
 
-/// Create a new API secret file
+/// Create an API secret file, failing if it already exists
 pub fn init_api_secret(api_secret_path: &PathBuf) -> Result<(), ConfigError> {
 	grin_config::config::init_api_secret(api_secret_path)
 		.map_err(|e| api_secret_error(api_secret_path, e))
 }
 
-/// Check an existing API secret file
+/// Recreate an empty API secret file or try to restrict access to its owner
 pub fn check_api_secret(api_secret_path: &PathBuf) -> Result<(), ConfigError> {
 	grin_config::config::check_api_secret(api_secret_path)
 		.map_err(|e| api_secret_error(api_secret_path, e))
@@ -298,7 +298,7 @@ pub fn check_for_empty_seed(data_dir: &Path) -> Result<(), ConfigError> {
 	if seed.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
 		return Err(ConfigError::FileIOError(
 			seed.display().to_string(),
-			"Wallet seed file is empty. Check your backup or recovery phrase for".into(),
+			"Wallet seed file is empty. Check your backup or recovery phrase. File:".into(),
 		));
 	}
 	Ok(())

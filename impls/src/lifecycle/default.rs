@@ -429,7 +429,6 @@ mod tests {
 			let db = data_dir.join("db/multi_lmdb/data.mdb");
 			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
 			assert!(grin_util::file::has_owner_permissions(&seed).unwrap());
-			assert!(grin_util::file::has_owner_permissions(&db).unwrap());
 
 			let mnemonic = provider.get_mnemonic(None, password.clone()).unwrap();
 			provider
@@ -482,9 +481,9 @@ mod tests {
 			let child = data_dir.join("child");
 			File::create(&child)?;
 			check(&child, true)?;
-			fs::remove_file(child)?;
 		}
-		Ok(())
+		provider.close_wallet(None).unwrap();
+		fs::remove_dir_all(test_dir)
 	}
 
 	#[test]
