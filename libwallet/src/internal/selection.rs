@@ -679,6 +679,12 @@ where
 			change, num_change_outputs
 		);
 
+		if num_change_outputs == 0 {
+			return Err(Error::GenericError(
+				"Number of outputs to change not be 0".to_string(),
+			));
+		}
+
 		let part_change = change / num_change_outputs as u64;
 		let remainder_change = change % part_change;
 
