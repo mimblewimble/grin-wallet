@@ -1698,7 +1698,7 @@ where
 	///
 	/// 1) The current directory, from which `grin-wallet` or the main process was run, if it
 	///    contains a `grin-wallet.toml` file.
-	/// 2) ~/.grin/<chaintype>/ otherwise
+	/// 2) `~/.grin/<chaintype>/` otherwise
 	///
 	/// # Arguments
 	///
