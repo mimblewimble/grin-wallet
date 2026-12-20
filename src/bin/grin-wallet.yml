@@ -285,7 +285,7 @@ subcommands:
             short: f
             long: fluff
         - nopost:
-            help: Do not post the transaction.
+            help: Do not post the transaction (TTL still requires a live node)
             short: n
             long: nopost
         - outfile:
@@ -355,7 +355,7 @@ subcommands:
             long: input
             takes_value: true
         - ttl_blocks:
-            help: If present, the number of blocks from the current after which wallets should refuse to process transactions further
+            help: Payer TTL in blocks. Invoice expiry alone does not unlock inputs
             short: b
             long: ttl_blocks
             takes_value: true

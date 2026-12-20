@@ -214,7 +214,7 @@ where
 	}
 
 	/// Builds a new unconfirmed coinbase output in the wallet, generally for inclusion in a
-	/// potential new block's coinbase output during mining.
+	/// potential new block's coinbase output during mining. Requires a live node to get the chain tip.
 	///
 	/// All potential coinbase outputs are created as 'Unconfirmed' with the coinbase flag set.
 	/// If a potential coinbase output is found on the chain after a wallet update, it status
@@ -230,11 +230,9 @@ where
 	/// `fees` - should contain the sum of all transaction fees included in the potential
 	/// block
 	///
-	/// `height` - should contain the block height being mined
+	/// `height` - nonzero block height in `tip..=tip + 10`
 	///
-	/// `key_id` - can optionally contain the corresponding keychain ID in the wallet to use
-	/// to create the output's blinding factor. If this is not provided, the next available key
-	/// id will be assigned
+	/// `key_id` - reuse an unconfirmed coinbase key or assign the next available one
 	///
 	/// # Returns
 	/// * `Ok`([`cb_data`](../grin_wallet_libwallet/api_impl/types/struct.CbData.html)`)` if successful. This
@@ -248,9 +246,10 @@ where
 	///
 	/// let mut api_foreign = Foreign::new(wallet.clone(), std::path::PathBuf::from("grin-wallet.toml"), None, None, false);
 	///
+	/// let tip = 4;
 	/// let block_fees = BlockFees {
 	///     fees: 800000,
-	///     height: 234323,
+	///     height: tip + 1,
 	///     key_id: None,
 	/// };
 	/// // Build a new coinbase output
@@ -280,7 +279,7 @@ where
 		)
 	}
 
-	/// Recieve a tranaction created by another party, returning the modified
+	/// Receive a transaction created by another party, returning the modified
 	/// [`Slate`](../grin_wallet_libwallet/slate/struct.Slate.html) object, modified with
 	/// the recipient's output for the transaction amount, and public signature data. This slate can
 	/// then be sent back to the sender to finalize the transaction via the
@@ -404,6 +403,9 @@ where
 	/// This function posts to the node if the `post_automatically`
 	/// argument is sent to true. Posting can be done in separately via the
 	/// [`post_tx`](struct.Owner.html#method.post_tx) function.
+	///
+	/// Any TTL, including one set by the other wallet, requires a live node
+	/// even when posting is disabled
 	///
 	/// This function also stores the final transaction in the user's wallet files for retrieval
 	/// via the [`get_stored_tx`](struct.Owner.html#method.get_stored_tx) function.

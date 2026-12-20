@@ -248,7 +248,7 @@ pub enum Error {
 	#[error("Can't downgrade slate: {0}")]
 	SlateInvalidDowngrade(String),
 
-	/// Compatibility error between incoming slate versions and what's expected
+	/// Incompatible slate or stored transaction state
 	#[error("Compatibility Error: {0}")]
 	Compatibility(String),
 
@@ -347,6 +347,10 @@ pub enum Error {
 	/// Retrieving Stored Tx
 	#[error("Stored Tx error: {0}")]
 	StoredTx(String),
+
+	/// Receive coinbase error
+	#[error("Receive coinbase error: {0}")]
+	ReceiveCoinbase(String),
 
 	/// Other
 	#[error("Generic error: {0}")]
