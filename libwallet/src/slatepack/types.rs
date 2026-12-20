@@ -982,6 +982,17 @@ fn slatepack_encrypted_meta_bad_length() {
 }
 
 #[test]
+fn bad_recipient_count() {
+	let bytes = [0, 0, 0, 2, 0, 2, 0, 1]; // length 2, recipient flag, count 1
+	let result: Result<SlatepackEncMetadataBin, _> = ser::deserialize(
+		&mut Cursor::new(bytes),
+		ser::ProtocolVersion(4),
+		ser::DeserializationMode::default(),
+	);
+	assert!(matches!(result, Err(ser::Error::CorruptedData)));
+}
+
+#[test]
 fn slatepack_bin_bad_length() {
 	use grin_core::global;
 	global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
