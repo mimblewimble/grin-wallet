@@ -405,7 +405,7 @@ where
 	/// via the [`get_stored_tx`](struct.Owner.html#method.get_stored_tx) function.
 	///
 	/// # Arguments
-	/// * `slate` - The transaction [`Slate`](grin_wallet_libwallet::Slate). The
+	/// * `slate` - The transaction [`Slate`](grin_wallet_libwallet::Slate).
 	/// * `post_automatically` - If true, post the finalized transaction to the configured listening
 	///   node
 	///
@@ -415,7 +415,7 @@ where
 	/// * or [`libwallet::Error`](grin_wallet_libwallet::Error) if an error is encountered.
 	///
 	/// # Example
-	/// Set up as in [`new`](struct.Owner.html#method.new) method above.
+	/// Set up as in [`new`](struct.Foreign.html#method.new) method above.
 	/// ```
 	/// # grin_wallet_api::doctest_helper_setup_doc_env_foreign!(wallet, wallet_config);
 	///

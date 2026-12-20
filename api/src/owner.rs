@@ -1340,8 +1340,9 @@ where
 	///     //
 	///     // Retrieve slate back from recipient
 	///     //
-	///     let res = api_owner.finalize_tx(None, &slate);
-	///     let res = api_owner.post_tx(None, &slate, true);
+	///     if let Ok(slate) = api_owner.finalize_tx(None, &slate) {
+	///         let res = api_owner.post_tx(None, &slate, true);
+	///     }
 	/// }
 	/// ```
 	pub fn post_tx(
@@ -1447,7 +1448,7 @@ where
 	///   provided
 	///
 	/// # Returns
-	/// * Ok(Some([Slate](grin_wallet_libwallet::Slate)) containing the stored
+	/// * Ok(Some([Slate](grin_wallet_libwallet::Slate))) containing the stored
 	///   transaction, if successful. Note that this Slate will not contain all the fields used by
 	///   the original Slate that resulted in the transaction.
 	/// * Ok(None) if the stored Transaction isn't found.
