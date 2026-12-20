@@ -424,7 +424,7 @@ pub trait OwnerRpc {
 
 	/**
 	Networked version of [Owner::retrieve_txs](struct.Owner.html#method.retrieve_txs), which passes only the `tx_query_args`
-	parameter. See  (../grin_wallet_libwallet/types.struct.RetrieveTxQueryArgs.html)
+	parameter. See [`RetrieveTxQueryArgs`](grin_wallet_libwallet::RetrieveTxQueryArgs).
 
 	```
 		# grin_wallet_api::doctest_helper_json_rpc_owner_assert_response!(
@@ -676,7 +676,7 @@ pub trait OwnerRpc {
 	) -> Result<VersionedSlate, Error>;
 
 	/**
-	;Networked version of [Owner::issue_invoice_tx](struct.Owner.html#method.issue_invoice_tx).
+	Networked version of [Owner::issue_invoice_tx](struct.Owner.html#method.issue_invoice_tx).
 
 	```
 		# grin_wallet_api::doctest_helper_json_rpc_owner_assert_response!(
@@ -726,7 +726,7 @@ pub trait OwnerRpc {
 	) -> Result<VersionedSlate, Error>;
 
 	/**
-	;Networked version of [Owner::process_invoice_tx](struct.Owner.html#method.process_invoice_tx).
+	Networked version of [Owner::process_invoice_tx](struct.Owner.html#method.process_invoice_tx).
 
 	```
 		# grin_wallet_api::doctest_helper_json_rpc_owner_assert_response!(
@@ -2810,7 +2810,7 @@ pub fn run_doctest_owner(
 			println!("LOCKING TX");
 			api_impl::owner::tx_lock_outputs(w, mask1.as_ref(), &slate).unwrap();
 		}
-		println!("RECEIPIENT SLATE");
+		println!("RECIPIENT SLATE");
 		println!("{}", serde_json::to_string_pretty(&slate).unwrap());
 		if finalize_tx {
 			slate = api_impl::owner::finalize_tx(w, mask1.as_ref(), &slate).unwrap();
@@ -2856,11 +2856,11 @@ pub fn run_doctest_owner(
 macro_rules! doctest_helper_json_rpc_owner_assert_response {
 	($request:expr, $expected_response:expr, $blocks_to_mine:expr, $perform_tx:expr, $lock_tx:expr, $finalize_tx:expr, $payment_proof:expr) => {
 		// create temporary wallet, run jsonrpc request on owner api of wallet, delete wallet, return
-		// json response.
-		// In order to prevent leaking tempdirs, This function should not panic.
+		// JSON response.
+		// In order to prevent leaking temp dirs, This function should not panic.
 
 		// These cause LMDB to run out of disk space on CircleCI
-		// disable for now on windows
+		// disable for now on Windows
 		// TODO: Fix properly
 		#[cfg(not(target_os = "windows"))]
 		{
