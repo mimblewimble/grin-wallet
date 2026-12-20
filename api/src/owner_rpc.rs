@@ -424,7 +424,7 @@ pub trait OwnerRpc {
 
 	/**
 	Networked version of [Owner::retrieve_txs](struct.Owner.html#method.retrieve_txs), which passes only the `tx_query_args`
-	parameter. See  (../grin_wallet_libwallet/types.struct.RetrieveTxQueryArgs.html)
+	parameter. See [`RetrieveTxQueryArgs`](grin_wallet_libwallet::RetrieveTxQueryArgs).
 
 	```
 		# grin_wallet_api::doctest_helper_json_rpc_owner_assert_response!(

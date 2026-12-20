@@ -105,14 +105,8 @@ where
 	/// Create a new API instance with the given wallet instance. All subsequent
 	/// API calls will operate on this instance of the wallet.
 	///
-	/// Each method will call the [`WalletBackend`](grin_wallet_libwallet::WalletBackend)'s
-	/// [`set_keychain`](grin_wallet_libwallet::WalletBackend::set_keychain)
-	/// initializing a keychain with the master seed, perform its operation, then close the keychain
-	/// with a call to [`close`](grin_wallet_libwallet::WalletBackend::close)
-	///
 	/// # Arguments
-	/// * `wallet_in` - A reference-counted mutex containing an implementation of the
-	///   [`WalletBackend`](grin_wallet_libwallet::WalletBackend) trait.
+	/// * `wallet_inst` - A [`WalletHandle`](grin_wallet_libwallet::WalletHandle) to the wallet instance.
 	/// * `custom_channel` - A custom MPSC Tx/Rx pair to capture status
 	///   updates
 	/// * `config_path` - Path to the wallet configuration file
@@ -563,7 +557,7 @@ where
 	/// * `tx_slate_id` - If `Some(uuid)`, only return transactions associated with
 	///   the given [`Slate`](grin_wallet_libwallet::Slate) uuid.
 	/// * `tx_query_args` - If provided, use advanced query arguments as documented in
-	///   (../grin_wallet_libwallet/types.struct.RetrieveTxQueryArgs.html). If either
+	///   [`RetrieveTxQueryArgs`](grin_wallet_libwallet::RetrieveTxQueryArgs). If either
 	///   `tx_id` or `tx_slate_id` is provided in the same call, this argument is ignored
 	///
 	/// # Returns
@@ -999,7 +993,7 @@ where
 	///   invoice transaction initialization arguments. See struct documentation for further detail.
 	///
 	/// # Returns
-	/// * ``Ok([`slate`](grin_wallet_libwallet::Slate))` if successful,
+	/// * Ok([`slate`](grin_wallet_libwallet::Slate)) if successful,
 	///   containing the updated slate.
 	/// * or [`libwallet::Error`](grin_wallet_libwallet::Error) if an error is encountered.
 	///
@@ -1070,7 +1064,7 @@ where
 	///   transaction initialization arguments. See struct documentation for further detail.
 	///
 	/// # Returns
-	/// * ``Ok([`slate`](grin_wallet_libwallet::Slate))` if successful,
+	/// * Ok([`slate`](grin_wallet_libwallet::Slate)) if successful,
 	///   containing the updated slate.
 	/// * or [`libwallet::Error`](grin_wallet_libwallet::Error) if an error is encountered.
 	///
@@ -1257,7 +1251,7 @@ where
 	///   outputs (via the [`tx_lock_outputs`](struct.Owner.html#method.tx_lock_outputs) function).
 	///
 	/// # Returns
-	/// * ``Ok([`slate`](grin_wallet_libwallet::Slate))` if successful,
+	/// * Ok([`slate`](grin_wallet_libwallet::Slate)) if successful,
 	///   containing the new finalized slate.
 	/// * or [`libwallet::Error`](grin_wallet_libwallet::Error) if an error is encountered.
 	///
@@ -1308,8 +1302,7 @@ where
 	/// # Arguments
 	/// * `keychain_mask` - Wallet secret mask to XOR against the stored wallet seed before using, if
 	///   being used.
-	/// * `tx` - A completed [`Transaction`](grin_core::core::transaction::Transaction),
-	///   typically the `tx` field in the transaction [`Slate`](grin_wallet_libwallet::Slate).
+	/// * `slate` - A finalized [`Slate`](grin_wallet_libwallet::Slate) containing the transaction to post.
 	/// * `fluff` - Instruct the node whether to use the Dandelion protocol when posting the
 	///   transaction. If `true`, the node should skip the Dandelion phase and broadcast the
 	///   transaction to all peers immediately. If `false`, the node will follow dandelion logic and

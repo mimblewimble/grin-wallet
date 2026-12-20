@@ -83,14 +83,8 @@ where
 	/// Create a new API instance with the given wallet instance. All subsequent
 	/// API calls will operate on this instance of the wallet.
 	///
-	/// Each method will call the [`WalletBackend`](grin_wallet_libwallet::WalletBackend)'s
-	/// [`set_keychain`](grin_wallet_libwallet::WalletBackend::set_keychain)
-	/// (initialising a keychain with the master seed), perform its operation, then close the keychain
-	/// with a call to [`close`](grin_wallet_libwallet::WalletBackend::close)
-	///
 	/// # Arguments
-	/// * `wallet_in` - A reference-counted mutex containing an implementation of the
-	///   [`WalletBackend`](grin_wallet_libwallet::WalletBackend) trait.
+	/// * `wallet_inst` - A [`WalletHandle`](grin_wallet_libwallet::WalletHandle) to the wallet instance.
 	/// * `config_path` - Path to the wallet configuration file
 	/// * `keychain_mask` - Mask value stored internally to use when calling a wallet
 	///   whose seed has been XORed with a token value (such as when running the foreign
