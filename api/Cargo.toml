@@ -38,5 +38,6 @@ grin_api = { workspace = true }
 #####
 
 [dev-dependencies]
+grin_wallet_util = { path = "../util", version = "5.5.1" }
 serde_json = "1"
 tempfile = "3.1"

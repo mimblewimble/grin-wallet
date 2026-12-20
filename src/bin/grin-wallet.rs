@@ -125,10 +125,9 @@ fn real_main() -> i32 {
 
 	// Load logging config
 	let mut logging_config = config.members.logging.clone().unwrap();
-	// No logging to stdout if we're running cli
-	if let ("cli", _) = args.subcommand() {
-		logging_config.log_to_stdout = false
-	};
+	if cmd::wallet_args::contract_json_output(&args) || matches!(args.subcommand(), ("cli", _)) {
+		logging_config.log_to_stdout = false;
+	}
 	init_logger(Some(logging_config), None);
 	info!(
 		"Using wallet configuration file at {}",

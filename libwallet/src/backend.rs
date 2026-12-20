@@ -387,6 +387,18 @@ where
 		Ok(items.into_iter())
 	}
 
+	/// Get an (Optional) tx log entry by parent key id and log id.
+	pub fn get_tx_log_entry_by_id(
+		&self,
+		parent_id: &Identifier,
+		log_id: u32,
+	) -> Result<Option<TxLogEntry>, Error> {
+		let tx_log_key = to_key_u64(parent_id.to_bytes(), log_id as u64);
+		self.db
+			.get_ser(Some(TX_LOG_ENTRY_PREFIX), &tx_log_key, None)
+			.map_err(|e| e.into())
+	}
+
 	/// Get an (Optional) tx log entry by uuid.
 	pub fn get_tx_log_entry(
 		&self,
@@ -574,7 +586,7 @@ where
 
 	/// Retrieve the private context associated with a given slate id.
 	pub fn get_private_context(
-		&mut self,
+		&self,
 		keychain_mask: Option<&SecretKey>,
 		slate_id: &[u8],
 	) -> Result<Context, Error> {
@@ -689,15 +701,12 @@ where
 
 	/// Return the current child index.
 	pub fn current_child_index(&mut self, parent_key_id: &Identifier) -> Result<u32, Error> {
-		let index = {
-			let batch = self.db.batch()?;
-			batch
-				.get_ser(Some(DERIV_PREFIX), &parent_key_id.to_bytes(), None)?
-				.unwrap_or(0)
-		};
-		Ok(index)
+		self.batch_no_mask()?.current_child_index(parent_key_id)
 	}
 
+	/// Next child ID for the given parent key, when we want to create a new output.
+	/// Used by contracts so outputs derive under the contract's account rather than
+	/// whatever account happens to be active.
 	/// Next child ID when we want to create a new output, based on current parent.
 	pub fn next_child(&mut self, keychain_mask: Option<&SecretKey>) -> Result<Identifier, Error> {
 		self.next_child_for(keychain_mask, &self.active_account.path.clone())
@@ -847,6 +856,14 @@ where
 		};
 		self.db.delete(Some(OUTPUT_PREFIX), &key)?;
 		Ok(())
+	}
+
+	/// Return the current child index.
+	pub fn current_child_index(&self, parent_id: &Identifier) -> Result<u32, Error> {
+		Ok(self
+			.db
+			.get_ser(Some(DERIV_PREFIX), &parent_id.to_bytes(), None)?
+			.unwrap_or(0))
 	}
 
 	/// Save last stored child index of a given parent.
@@ -1152,5 +1169,36 @@ mod test {
 		let key = to_key_u64(original.as_bytes(), 1);
 		let uuid = uuid_from_context_key(&key).unwrap();
 		assert_eq!(original, uuid);
+	}
+	#[test]
+	fn child_index_in_batch() -> Result<(), Error> {
+		grin_core::global::set_local_chain_type(grin_core::global::ChainTypes::AutomatedTesting);
+		let data_dir = std::env::temp_dir().join(format!("grin_wallet_{}", Uuid::new_v4()));
+		let db_dir = data_dir.join(DB_DIR);
+		fs::create_dir_all(&db_dir)?;
+		let store = Store::new(
+			db_dir.to_str().unwrap(),
+			None,
+			Some(DB_DIR),
+			DB_PREFIXES.to_vec(),
+			None,
+			None,
+		)?;
+		let parent = ExtKeychain::derive_key_id(2, 0, 0, 0, 0);
+
+		{
+			let mut batch = WalletBatch::<ExtKeychain> {
+				db: store.batch()?,
+				keychain: None,
+			};
+			assert_eq!(batch.current_child_index(&parent)?, 0);
+			batch.save_child_index(&parent, 1)?;
+			assert_eq!(batch.current_child_index(&parent)?, 1);
+			batch.commit()?;
+		}
+
+		drop(store);
+		fs::remove_dir_all(data_dir)?;
+		Ok(())
 	}
 }

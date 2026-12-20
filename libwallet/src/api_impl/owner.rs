@@ -44,9 +44,17 @@ use grin_util::secp::{key::SecretKey, pedersen::Commitment};
 use grin_util::ToHex;
 use grin_wallet_util::byte_ser;
 
+use crate::contract;
+use crate::contract::types::{
+	ContractNewArgsAPI, ContractRevokeArgsAPI, ContractSetupArgsAPI, ContractView,
+};
+use crate::payment_proof::{EarlyPaymentProof, ProofWitness};
+use crate::slate::PaymentProofType;
+use crate::SlateVersion;
 use ed25519_dalek::SigningKey as DalekSecretKey;
 use ed25519_dalek::Verifier;
 use ed25519_dalek::VerifyingKey as DalekPublicKey;
+use grin_core::core::TxKernel;
 use grin_tor::ov3::OnionV3Address;
 use std::cmp;
 use std::convert::{TryFrom, TryInto};
@@ -161,13 +169,39 @@ where
 	Ok(d_skey)
 }
 
+/// Label of another account that can decrypt the slatepack, if any
+pub fn slatepack_account<'a, L, C, K>(
+	wallet_inst: crate::WalletHandle<'a, L, C, K>,
+	keychain_mask: Option<&SecretKey>,
+	slatepack: &Slatepack,
+) -> Result<Option<String>, Error>
+where
+	L: WalletLCProvider<'a, C, K>,
+	C: NodeClient + 'a,
+	K: Keychain + 'a,
+{
+	wallet_lock!(wallet_inst, w);
+	let active = w.parent_key_id();
+	let k = w.keychain(keychain_mask)?;
+	for acct in w.acct_path_iter()?.filter(|acct| acct.path != active) {
+		let sec_addr_key =
+			address::address_from_derivation_path(&k, &acct.path, SlatepackAddressIndex(0))?;
+		let dec_key = DalekSecretKey::from_bytes(&sec_addr_key.0);
+		let mut candidate = slatepack.clone();
+		if candidate.try_decrypt_payload(Some(&dec_key)).is_ok() {
+			return Ok(Some(acct.label));
+		}
+	}
+	Ok(None)
+}
+
 /// Create a slatepack message from the given slate
 pub fn create_slatepack_message<'a, L, C, K>(
 	wallet_inst: crate::WalletHandle<'a, L, C, K>,
 	keychain_mask: Option<&SecretKey>,
 	slate: &Slate,
 	sender_index: Option<SlatepackAddressIndex>,
-	recipients: Vec<SlatepackAddress>,
+	mut recipients: Vec<SlatepackAddress>,
 ) -> Result<String, Error>
 where
 	L: WalletLCProvider<'a, C, K>,
@@ -182,6 +216,13 @@ where
 		)?),
 		None => None,
 	};
+	if !recipients.is_empty() {
+		if let Some(sender) = &sender {
+			if !recipients.contains(sender) {
+				recipients.push(sender.clone());
+			}
+		}
+	}
 	let slatepack = slate.create_slatepack(sender, recipients)?;
 	slatepack.armor()
 }
@@ -199,8 +240,21 @@ where
 	C: NodeClient + 'a,
 	K: Keychain + 'a,
 {
-	let sp = decode_slatepack_message(wallet_inst, keychain_mask, slatepack, secret_indices)
-		.map_err(|e| Error::SlatepackDecryption(format!("Could not decrypt slatepack: {}", e)))?;
+	let sp = decode_slatepack_message(
+		wallet_inst.clone(),
+		keychain_mask,
+		slatepack,
+		secret_indices,
+	)
+	.map_err(|e| Error::SlatepackDecryption(format!("Could not decrypt slatepack: {}", e)))?;
+	if sp.is_encrypted() {
+		if let Some(label) = slatepack_account(wallet_inst, keychain_mask, &sp)? {
+			return Err(Error::SlatepackDecryption(format!(
+				"it is encrypted for account '{}' of this wallet, make it the active account",
+				label
+			)));
+		}
+	}
 	sp.get_slate()
 }
 
@@ -222,7 +276,7 @@ where
 		i.check()?;
 	}
 	let slatepack = parse_slatepack(slatepack.as_bytes())?;
-	if slatepack.mode == 1 && !secret_indices.is_empty() {
+	if slatepack.is_encrypted() && !secret_indices.is_empty() {
 		let mut decrypted = slatepack.clone();
 		if decrypt_slatepack(&mut decrypted, wallet_inst, keychain_mask, secret_indices).is_ok() {
 			return Ok(decrypted);
@@ -303,7 +357,7 @@ where
 {
 	secret_indices.sort_unstable();
 	secret_indices.dedup();
-	if slatepack.mode == 1 {
+	if slatepack.is_encrypted() {
 		// Try decrypt with selected indices.
 		let mut try_decrypt_with = |indices: &Vec<SlatepackAddressIndex>| -> Result<(), Error> {
 			for i in indices {
@@ -562,15 +616,14 @@ where
 	Ok((validated, wallet_info))
 }
 
-/// Retrieve payment proof
-pub fn retrieve_payment_proof<'a, L, C, K>(
+fn retrieve_payment_proof_tx<'a, L, C, K>(
 	wallet_inst: crate::WalletHandle<'a, L, C, K>,
 	keychain_mask: Option<&SecretKey>,
 	status_send_channel: &Option<Sender<StatusMessage>>,
 	refresh_from_node: bool,
 	tx_id: Option<u32>,
 	tx_slate_id: Option<Uuid>,
-) -> Result<PaymentProof, Error>
+) -> Result<TxLogEntry, Error>
 where
 	L: WalletLCProvider<'a, C, K>,
 	C: NodeClient + 'a,
@@ -591,8 +644,8 @@ where
 	} else {
 		false
 	};
-	let mut txs = retrieve_txs(
-		wallet_inst.clone(),
+	let (_, mut txs) = retrieve_txs(
+		wallet_inst,
 		keychain_mask,
 		status_send_channel,
 		refresh_txs_from_node,
@@ -601,28 +654,49 @@ where
 		None,
 	)?;
 	if tx_id.is_none()
-		&& txs.1.len() == 2
+		&& txs.len() == 2
 		&& txs
-			.1
 			.iter()
 			.filter(|t| t.tx_type == TxLogEntryType::TxSent)
 			.count() == 1
 		&& txs
-			.1
 			.iter()
 			.filter(|t| t.tx_type == TxLogEntryType::TxReceived)
 			.count() == 1
 	{
-		txs.1.retain(|t| t.tx_type == TxLogEntryType::TxSent);
+		txs.retain(|t| t.tx_type == TxLogEntryType::TxSent);
 	}
-	if txs.1.len() != 1 {
+	if txs.len() != 1 {
 		return Err(Error::PaymentProofRetrieval(
 			"Transaction doesn't exist".to_owned(),
 		));
 	}
-	// Pull out all needed fields, returning an error if they're not present
-	let tx = txs.1[0].clone();
-	let proof = match tx.payment_proof {
+	Ok(txs.pop().unwrap())
+}
+
+/// Retrieve payment proof
+pub fn retrieve_payment_proof<'a, L, C, K>(
+	wallet_inst: crate::WalletHandle<'a, L, C, K>,
+	keychain_mask: Option<&SecretKey>,
+	status_send_channel: &Option<Sender<StatusMessage>>,
+	refresh_from_node: bool,
+	tx_id: Option<u32>,
+	tx_slate_id: Option<Uuid>,
+) -> Result<PaymentProof, Error>
+where
+	L: WalletLCProvider<'a, C, K>,
+	C: NodeClient + 'a,
+	K: Keychain + 'a,
+{
+	let tx = retrieve_payment_proof_tx(
+		wallet_inst,
+		keychain_mask,
+		status_send_channel,
+		refresh_from_node,
+		tx_id,
+		tx_slate_id,
+	)?;
+	let proof = match tx.payment_proof.as_ref() {
 		Some(p) => p,
 		None => {
 			return Err(Error::PaymentProofRetrieval(
@@ -630,15 +704,7 @@ where
 			));
 		}
 	};
-	let amount = if tx.amount_credited >= tx.amount_debited {
-		tx.amount_credited - tx.amount_debited
-	} else {
-		let fee = match tx.fee {
-			Some(f) => f.fee(), // apply fee mask past HF4
-			None => 0,
-		};
-		tx.amount_debited - tx.amount_credited - fee
-	};
+	let amount = tx.payment_proof_amount();
 	let excess = match tx.kernel_excess {
 		Some(e) => e,
 		None => {
@@ -674,6 +740,106 @@ where
 	})
 }
 
+/// Look up the kernel used by a payment proof
+pub(super) fn payment_proof_kernel<C: NodeClient>(
+	client: &mut C,
+	excess: &Commitment,
+) -> Result<(TxKernel, u64), Error> {
+	match client.get_kernel(excess, None, None) {
+		Err(e) => Err(Error::PaymentProof(format!(
+			"Error retrieving kernel from chain: {}",
+			e
+		))),
+		Ok(None) => Err(Error::PaymentProof(format!(
+			"Transaction kernel with excess {:?} not found on chain",
+			excess
+		))),
+		Ok(Some((kernel, _, index))) => Ok((kernel, index)),
+	}
+}
+
+/// Retrieve an early payment proof
+pub fn retrieve_payment_proof_early<'a, L, C, K>(
+	wallet_inst: crate::WalletHandle<'a, L, C, K>,
+	keychain_mask: Option<&SecretKey>,
+	status_send_channel: &Option<Sender<StatusMessage>>,
+	refresh_from_node: bool,
+	tx_id: Option<u32>,
+	tx_slate_id: Option<Uuid>,
+) -> Result<EarlyPaymentProof, Error>
+where
+	L: WalletLCProvider<'a, C, K>,
+	C: NodeClient + 'a,
+	K: Keychain + 'a,
+{
+	let tx = retrieve_payment_proof_tx(
+		wallet_inst.clone(),
+		keychain_mask,
+		status_send_channel,
+		refresh_from_node,
+		tx_id,
+		tx_slate_id,
+	)?;
+	let p = tx.payment_proof.as_ref().ok_or_else(|| {
+		Error::PaymentProofRetrieval("Transaction does not contain a payment proof".to_owned())
+	})?;
+	let amount = tx.payment_proof_amount();
+	let sender_public_nonce = p.sender_public_nonce;
+	let receiver_public_nonce = p.receiver_public_nonce.ok_or_else(|| {
+		Error::PaymentProofRetrieval(
+			"Early payment proof requires stored receiver public nonce".into(),
+		)
+	})?;
+	let receiver_public_excess = p.receiver_public_excess.ok_or_else(|| {
+		Error::PaymentProofRetrieval(
+			"Early payment proof requires stored receiver public excess".into(),
+		)
+	})?;
+	let timestamp = p.timestamp.ok_or_else(|| {
+		Error::PaymentProofRetrieval("Early payment proof requires stored timestamp".into())
+	})?;
+	let sender_part_sig = p.sender_part_sig.ok_or_else(|| {
+		Error::PaymentProofRetrieval(
+			"Early payment proof requires stored sender partial signature".into(),
+		)
+	})?;
+	let mut proof = EarlyPaymentProof {
+		proof_type: PaymentProofType::try_from(
+			p.proof_type.unwrap_or(PaymentProofType::Invoice.as_u8()),
+		)?,
+		amount,
+		receiver_public_nonce,
+		receiver_public_excess,
+		sender_address: p.sender_address,
+		timestamp: timestamp.timestamp(),
+		memo: p.memo.clone(),
+		promise_signature: p.receiver_signature,
+		witness_data: None,
+	};
+
+	// Now to kernel lookup, to fill in the witness data
+	// Check kernel exists
+	let mut client = {
+		wallet_lock!(wallet_inst, w);
+		w.w2n_client().clone()
+	};
+
+	let kernel_excess = tx.kernel_excess.ok_or_else(|| {
+		Error::PaymentProofRetrieval("Early payment proof transaction kernel excess missing".into())
+	})?;
+
+	let (retrieved_kernel, index) = payment_proof_kernel(&mut client, &kernel_excess)?;
+
+	proof.witness_data = Some(ProofWitness {
+		kernel_index: index,
+		kernel_commitment: retrieved_kernel.excess,
+		sender_partial_sig: sender_part_sig,
+		sender_public_nonce,
+	});
+
+	Ok(proof)
+}
+
 /// Initiate tx as sender
 pub fn init_send_tx<C, K>(
 	w: &mut WalletBackend<C, K>,
@@ -685,6 +851,9 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
+	if let Some(v) = args.target_slate_version {
+		SlateVersion::try_from(v)?;
+	}
 	if let Some(index) = args.address_index {
 		index.check()?;
 	}
@@ -781,9 +950,12 @@ where
 		let sender_address = OnionV3Address::from_private(&sec_addr_key.0)?;
 
 		slate.payment_proof = Some(PaymentInfo {
-			sender_address: sender_address.to_ed25519()?,
+			proof_type: PaymentProofType::Legacy,
+			sender_address: Some(sender_address.to_ed25519()?),
 			receiver_address: a.pub_key,
-			receiver_signature: None,
+			promise_signature: None,
+			timestamp: None,
+			memo: None,
 		});
 	}
 
@@ -813,6 +985,9 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
+	if let Some(v) = args.target_slate_version {
+		SlateVersion::try_from(v)?;
+	}
 	if let Some(index) = args.address_index {
 		index.check()?;
 	}
@@ -1501,6 +1676,14 @@ where
 	Ok(tip.unwrap_or(height))
 }
 
+/// Check a slate TTL against the given block height
+pub(crate) fn check_ttl_at_height(slate: &Slate, height: u64) -> Result<(), Error> {
+	if slate.ttl_cutoff_height != 0 && height >= slate.ttl_cutoff_height {
+		return Err(Error::TransactionExpired);
+	}
+	Ok(())
+}
+
 /// Verify/validate arbitrary payment proof
 /// Returns (whether this wallet is the sender, whether this wallet is the recipient)
 pub fn verify_payment_proof<'a, L, C, K>(
@@ -1526,21 +1709,7 @@ where
 	};
 
 	// Check kernel exists
-	match client.get_kernel(&proof.excess, None, None) {
-		Err(e) => {
-			return Err(Error::PaymentProof(format!(
-				"Error retrieving kernel from chain: {}",
-				e
-			)));
-		}
-		Ok(None) => {
-			return Err(Error::PaymentProof(format!(
-				"Transaction kernel with excess {:?} not found on chain",
-				proof.excess
-			)));
-		}
-		Ok(Some(_)) => {}
-	};
+	payment_proof_kernel(&mut client, &proof.excess)?;
 
 	// Check Sigs
 	let recipient_pubkey = proof.recipient_address.pub_key;
@@ -1701,7 +1870,68 @@ where
 	})
 }
 
-/// Create mwixnet request
+// Contract implementation
+
+/// Initialize transaction contract
+pub fn contract_new<C, K>(
+	w: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	args: &ContractNewArgsAPI,
+) -> Result<Slate, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	contract::new(
+		&mut *w,
+		keychain_mask,
+		&args.setup_args,
+		args.ttl_blocks,
+		None,
+	)
+}
+
+/// View a transaction contract
+pub fn contract_view<C, K>(
+	w: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	slate: &Slate,
+) -> Result<ContractView, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	contract::view(&mut *w, keychain_mask, slate)
+}
+
+/// Sign transaction contract
+pub fn contract_sign<C, K>(
+	w: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	args: &ContractSetupArgsAPI,
+	slate: &Slate,
+) -> Result<Slate, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	contract::sign(&mut *w, keychain_mask, slate, args)
+}
+
+/// Revoke transaction contract
+pub fn contract_revoke<C, K>(
+	w: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	args: &ContractRevokeArgsAPI,
+) -> Result<Option<Slate>, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	contract::revoke(&mut *w, keychain_mask, args)
+}
+
+/// Create MXMixnet request
 pub fn create_mwixnet_req<C, K>(
 	w: &mut WalletBackend<C, K>,
 	keychain_mask: Option<&SecretKey>,

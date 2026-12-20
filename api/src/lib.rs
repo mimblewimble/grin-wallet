@@ -53,7 +53,7 @@ pub use crate::types::ConfigPath;
 
 pub use crate::foreign_rpc::foreign_rpc as foreign_rpc_client;
 pub use crate::foreign_rpc::run_doctest_foreign;
-pub use crate::owner_rpc::run_doctest_owner;
+pub use crate::owner_rpc::{run_doctest_owner, run_doctest_owner_with};
 
 pub use types::{
 	ECDHPubkey, Ed25519SecretKey, EncryptedRequest, EncryptedResponse, EncryptionErrorResponse,

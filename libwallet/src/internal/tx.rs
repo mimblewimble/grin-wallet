@@ -15,7 +15,7 @@
 //! Transaction building functions
 
 use crate::internal::{selection, updater};
-use crate::slate::Slate;
+use crate::slate::{PaymentProofType, Slate};
 use crate::slatepack::SlatepackAddressIndex;
 use crate::types::{Context, NodeClient, StoredProofInfo, TxLogEntry, TxLogEntryType};
 use crate::{address, Error};
@@ -58,6 +58,8 @@ where
 {
 	let current_height = wallet.w2n_client().get_chain_tip()?.0;
 	let mut slate = Slate::blank(num_participants, is_invoice);
+	// Start with V4 for compatibility unless the caller requests a newer version
+	slate.version_info.version = 4;
 	if let Some(b) = ttl_blocks {
 		slate.ttl_cutoff_height = current_height + b;
 	}
@@ -369,7 +371,10 @@ where
 	let mut received = 0;
 	for tx in &entries {
 		match tx.tx_type {
-			TxLogEntryType::TxSent | TxLogEntryType::TxSentCancelled => sent += 1,
+			TxLogEntryType::TxSent
+			| TxLogEntryType::TxSentCancelled
+			| TxLogEntryType::TxSelfSpend
+			| TxLogEntryType::TxSelfSpendCancelled => sent += 1,
 			TxLogEntryType::TxReceived
 			| TxLogEntryType::TxReceivedCancelled
 			| TxLogEntryType::TxReverted => received += 1,
@@ -391,7 +396,10 @@ where
 	if !entries.iter().any(|tx| {
 		matches!(
 			tx.tx_type,
-			TxLogEntryType::TxSent | TxLogEntryType::TxReceived | TxLogEntryType::TxReverted
+			TxLogEntryType::TxSent
+				| TxLogEntryType::TxReceived
+				| TxLogEntryType::TxReverted
+				| TxLogEntryType::TxSelfSpend
 		)
 	}) {
 		return Err(Error::TransactionNotCancellable(tx_id_string));
@@ -488,24 +496,25 @@ where
 	}
 
 	if let Some(ref p) = slate.payment_proof {
-		let sender_address_path = context
-			.payment_proof_derivation_index
-			.unwrap_or(SlatepackAddressIndex(0));
-		let keychain = wallet.keychain(keychain_mask)?;
-		let parent_key_id = context.parent_key_id.clone();
-		let excess = slate.calc_excess(keychain.secp())?;
-		let sender_key =
-			address::address_from_derivation_path(&keychain, &parent_key_id, sender_address_path)?;
-		let sender_address = OnionV3Address::from_private(&sender_key.0)?;
-		let sig =
-			create_payment_proof_signature(slate.amount, &excess, p.sender_address, sender_key)?;
-		tx.payment_proof = Some(StoredProofInfo {
-			receiver_address: p.receiver_address,
-			receiver_signature: p.receiver_signature,
-			sender_address_path,
-			sender_address: sender_address.to_ed25519()?,
-			sender_signature: Some(sig),
-		})
+		if let Some(saddr) = p.sender_address {
+			let derivation_index = context
+				.payment_proof_derivation_index
+				.unwrap_or(SlatepackAddressIndex(0));
+			let keychain = wallet.keychain(keychain_mask)?;
+			let parent_key_id = context.parent_key_id.clone();
+			let excess = slate.calc_excess(keychain.secp())?;
+			let sender_key =
+				address::address_from_derivation_path(&keychain, &parent_key_id, derivation_index)?;
+			let sender_address = OnionV3Address::from_private(&sender_key.0)?;
+			let sig = create_payment_proof_signature(slate.amount, &excess, saddr, sender_key)?;
+			tx.payment_proof = Some(StoredProofInfo::new(
+				p.receiver_address,
+				p.promise_signature,
+				sender_address.to_ed25519()?,
+				derivation_index,
+				Some(sig),
+			));
+		}
 	}
 
 	let state = if is_invoiced {
@@ -600,6 +609,7 @@ where
 	}
 
 	if let Some(ref p) = slate.clone().payment_proof {
+		p.proof_type.validate(PaymentProofType::Legacy)?;
 		let orig_proof_info = match orig_proof_info {
 			Some(p) => p.clone(),
 			None => {
@@ -620,9 +630,15 @@ where
 		let orig_sender_sk =
 			address::address_from_derivation_path(&keychain, parent_key_id, index)?;
 		let orig_sender_address = OnionV3Address::from_private(&orig_sender_sk.0)?;
-		if p.sender_address != orig_sender_address.to_ed25519()? {
+		if let Some(saddr) = p.sender_address {
+			if saddr != orig_sender_address.to_ed25519()? {
+				return Err(Error::PaymentProof(
+					"Sender address on slate does not match original sender address".to_owned(),
+				));
+			}
+		} else {
 			return Err(Error::PaymentProof(
-				"Sender address on slate does not match original sender address".to_owned(),
+				"Sender address on slate is not provided".to_owned(),
 			));
 		}
 
@@ -636,7 +652,7 @@ where
 			&slate.calc_excess(keychain.secp())?,
 			orig_sender_address.to_ed25519()?,
 		)?;
-		let sig = match p.receiver_signature {
+		let sig = match p.promise_signature {
 			Some(s) => s,
 			None => {
 				return Err(Error::PaymentProof(
