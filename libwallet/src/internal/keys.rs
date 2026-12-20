@@ -32,22 +32,6 @@ where
 	Ok(child)
 }
 
-/// Retrieve an existing key from a wallet
-pub fn retrieve_existing_key<C, K>(
-	wallet: &WalletBackend<C, K>,
-	key_id: Identifier,
-	mmr_index: Option<u64>,
-) -> Result<(Identifier, u32), Error>
-where
-	C: NodeClient,
-	K: Keychain,
-{
-	let existing = wallet.get(&key_id, &mmr_index)?;
-	let key_id = existing.key_id.clone();
-	let derivation = existing.n_child;
-	Ok((key_id, derivation))
-}
-
 /// Returns a list of account to BIP32 path mappings
 pub fn accounts<C, K>(wallet: &WalletBackend<C, K>) -> Result<Vec<AcctPathMapping>, Error>
 where

@@ -22,6 +22,7 @@ use crate::libwallet::{
 };
 use crate::try_slatepack_sync_workflow;
 use crate::util::secp::key::SecretKey;
+use grin_wallet_config::config::get_global_tor_config;
 use libwallet::SlatepackAddress;
 
 /// ForeignAPI Middleware Check callback
@@ -213,7 +214,7 @@ where
 	}
 
 	/// Builds a new unconfirmed coinbase output in the wallet, generally for inclusion in a
-	/// potential new block's coinbase output during mining.
+	/// potential new block's coinbase output during mining. Requires a live node to get the chain tip.
 	///
 	/// All potential coinbase outputs are created as 'Unconfirmed' with the coinbase flag set.
 	/// If a potential coinbase output is found on the chain after a wallet update, it status
@@ -229,11 +230,9 @@ where
 	/// `fees` - should contain the sum of all transaction fees included in the potential
 	/// block
 	///
-	/// `height` - should contain the block height being mined
+	/// `height` - nonzero block height in `tip..=tip + 10`
 	///
-	/// `key_id` - can optionally contain the corresponding keychain ID in the wallet to use
-	/// to create the output's blinding factor. If this is not provided, the next available key
-	/// id will be assigned
+	/// `key_id` - reuse an unconfirmed coinbase key or assign the next available one
 	///
 	/// # Returns
 	/// * `Ok`([`cb_data`](../grin_wallet_libwallet/api_impl/types/struct.CbData.html)`)` if successful. This
@@ -247,9 +246,10 @@ where
 	///
 	/// let mut api_foreign = Foreign::new(wallet.clone(), std::path::PathBuf::from("grin-wallet.toml"), None, None, false);
 	///
+	/// let tip = 4;
 	/// let block_fees = BlockFees {
 	///     fees: 800000,
-	///     height: 234323,
+	///     height: tip + 1,
 	///     key_id: None,
 	/// };
 	/// // Build a new coinbase output
@@ -279,7 +279,7 @@ where
 		)
 	}
 
-	/// Recieve a tranaction created by another party, returning the modified
+	/// Receive a transaction created by another party, returning the modified
 	/// [`Slate`](../grin_wallet_libwallet/slate/struct.Slate.html) object, modified with
 	/// the recipient's output for the transaction amount, and public signature data. This slate can
 	/// then be sent back to the sender to finalize the transaction via the
@@ -340,7 +340,7 @@ where
 		let mut w_lock = self.wallet_inst.lock();
 		let tor_config = r_addr
 			.as_ref()
-			.map(|_| crate::tor_config::load(&self.config_path.get()))
+			.map(|_| get_global_tor_config(&self.config_path.get()))
 			.transpose()?;
 		let w = w_lock.lc_provider()?.wallet_inst()?;
 		if let Some(m) = self.middleware.as_ref() {
@@ -350,6 +350,7 @@ where
 				Some(slate),
 			)?;
 		}
+		let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
 		let ret_slate = foreign::receive_tx(
 			w,
 			self.keychain_mask.as_ref(),
@@ -357,6 +358,7 @@ where
 			dest_acct_name,
 			self.doctest_mode,
 		)?;
+		drop(w_lock);
 		match r_addr {
 			Some(a) => {
 				let tc = tor_config.ok_or_else(|| {
@@ -366,10 +368,11 @@ where
 				if self.doctest_mode || !can_send {
 					return Ok(ret_slate);
 				}
-				let res = try_slatepack_sync_workflow(&ret_slate, &a, Some(tc), None, true);
+				let res = try_slatepack_sync_workflow(&ret_slate, &a, &tc, true);
 				match res {
 					Ok(s) => {
-						let parent_key_id = w.parent_key_id();
+						let mut w_lock = self.wallet_inst.lock();
+						let w = w_lock.lc_provider()?.wallet_inst()?;
 						match update_tx_slate_state(
 							w,
 							self.keychain_mask.as_ref(),
@@ -400,6 +403,9 @@ where
 	/// This function posts to the node if the `post_automatically`
 	/// argument is sent to true. Posting can be done in separately via the
 	/// [`post_tx`](struct.Owner.html#method.post_tx) function.
+	///
+	/// Any TTL, including one set by the other wallet, requires a live node
+	/// even when posting is disabled
 	///
 	/// This function also stores the final transaction in the user's wallet files for retrieval
 	/// via the [`get_stored_tx`](struct.Owner.html#method.get_stored_tx) function.

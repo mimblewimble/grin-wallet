@@ -377,7 +377,7 @@ where
 			match entry.tx_type {
 				TxLogEntryType::TxSent => entry.tx_type = TxLogEntryType::TxSentCancelled,
 				TxLogEntryType::TxReceived => entry.tx_type = TxLogEntryType::TxReceivedCancelled,
-				_ => {}
+				_ => return Ok(()),
 			}
 			Some(entry)
 		} else {
@@ -388,6 +388,9 @@ where
 	};
 	let mut batch = w.batch(keychain_mask)?;
 	if let Some(t) = updated_tx_entry {
+		if let Some(id) = t.tx_slate_id {
+			batch.cancel_received_context(id, std::slice::from_ref(&t))?;
+		}
 		batch.save_tx_log_entry(t, &parent_key_id)?;
 	}
 	batch.commit()?;

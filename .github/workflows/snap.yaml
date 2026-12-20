@@ -1,0 +1,79 @@
+name: Snap Package
+
+on:
+  workflow_call:
+    inputs:
+      build_label:
+        required: true
+        type: string
+      prerelease:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  BUILD_LABEL: ${{ inputs.build_label }}
+
+jobs:
+  build-snap:
+    name: Snap ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Prepare snapcraft project
+        run: |
+          grade=devel
+          if [ "$GITHUB_REF" = refs/heads/master ]; then
+            grade=stable
+          elif [[ "$GITHUB_REF" == refs/tags/v* && '${{ inputs.prerelease }}' = false ]]; then
+            grade=stable
+          fi
+          mkdir -p snap
+          sed "s/SNAP_GRADE/$grade/" .packaging/snaps/snapcraft.yaml > snap/snapcraft.yaml
+
+      - name: Build snap package
+        id: build
+        uses: snapcore/action-build@v1
+        with:
+          path: .
+
+      - name: Smoke test installed snap
+        env:
+          SNAP_FILE: ${{ steps.build.outputs.snap }}
+        run: |
+          sudo snap install --dangerous "$SNAP_FILE"
+          /snap/bin/grin-wallet --version
+          mkdir -p "$HOME/snap/grin-wallet/common"
+          TMPDIR="$HOME/snap/grin-wallet/common" sh .github/scripts/smoke.sh /snap/bin/grin-wallet
+
+      - name: Prepare artifact
+        env:
+          SNAP_FILE: ${{ steps.build.outputs.snap }}
+        run: |
+          asset=grin-wallet-${BUILD_LABEL}-linux-${{ matrix.arch }}.snap
+          mv "$SNAP_FILE" "$asset"
+          openssl sha256 "$asset" > "${asset}-sha256sum.txt"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: snap-${{ matrix.arch }}
+          path: |
+            grin-wallet-${{ env.BUILD_LABEL }}-linux-${{ matrix.arch }}.snap
+            grin-wallet-${{ env.BUILD_LABEL }}-linux-${{ matrix.arch }}.snap-sha256sum.txt
+          if-no-files-found: error
+          retention-days: 14
