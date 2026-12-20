@@ -44,7 +44,7 @@ pub enum ForeignCheckMiddlewareFn {
 }
 
 /// Main interface into all wallet API functions.
-/// Wallet APIs are split into two seperate blocks of functionality
+/// Wallet APIs are split into two separate blocks of functionality
 /// called the ['Owner'](struct.Owner.html) and ['Foreign'](struct.Foreign.html) APIs
 ///
 /// * The 'Foreign' API contains methods that other wallets will
@@ -89,7 +89,7 @@ where
 	/// * `keychain_mask` - Mask value stored internally to use when calling a wallet
 	///   whose seed has been XORed with a token value (such as when running the foreign
 	///   and owner listeners in the same instance)
-	/// * middleware - Option middleware which containts the NodeVersionInfo and can call
+	/// * middleware - Option middleware which contains the NodeVersionInfo and can call
 	///   a predefined function with the slate to check if the operation should continue
 	///
 	/// # Returns
@@ -211,7 +211,7 @@ where
 	/// potential new block's coinbase output during mining. Requires a live node to get the chain tip.
 	///
 	/// All potential coinbase outputs are created as 'Unconfirmed' with the coinbase flag set.
-	/// If a potential coinbase output is found on the chain after a wallet update, it status
+	/// If a potential coinbase output is found on the chain after a wallet update, its status
 	/// is set to `Unsent` and a [Transaction Log Entry](grin_wallet_libwallet::TxLogEntry)
 	/// will be created. Note the output will be unspendable until the coinbase maturity period
 	/// has expired.
@@ -317,7 +317,7 @@ where
 	/// # let slate = Slate::blank(2, false);
 	///
 	/// // . . .
-	/// // Obtain a sent slate somehow
+	/// // Obtain sent slate somehow
 	/// let result = api_foreign.receive_tx(&slate, None, None);
 	///
 	/// if let Ok(slate) = result {
@@ -472,7 +472,7 @@ macro_rules! doctest_helper_setup_doc_env_foreign {
 		use impls::{DefaultLCProvider, DefaultWalletImpl, HTTPNodeClient};
 		use libwallet::{BlockFees, IssueInvoiceTxArgs, Slate, WalletInst};
 
-		// don't run on windows CI, which gives very inconsistent results
+		// don't run on Windows CI, which gives very inconsistent results
 		if cfg!(windows) {
 			return;
 		}

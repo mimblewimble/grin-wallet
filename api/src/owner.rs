@@ -57,13 +57,13 @@ use std::time::Duration;
 use uuid::Uuid;
 
 /// Main interface into all wallet API functions.
-/// Wallet APIs are split into two seperate blocks of functionality
+/// Wallet APIs are split into two separate blocks of functionality
 /// called the ['Owner'](struct.Owner.html) and ['Foreign'](struct.Foreign.html) APIs
 ///
 /// * The 'Owner' API is intended to expose methods that are to be
 ///   used by the wallet owner only. It is vital that this API is not
 ///   exposed to anyone other than the owner of the wallet (i.e. the
-///   person with access to the seed and password.
+///   person with access to the seed and password).
 ///
 /// Methods in both APIs are intended to be 'single use', that is to say each
 /// method will 'open' the wallet (load the keychain with its master seed), perform
@@ -413,7 +413,7 @@ where
 	/// * `keychain_mask` - Wallet secret mask to XOR against the stored wallet seed before using, if
 	///   being used.
 	/// * `include_spent` - If `true`, outputs that have been marked as 'spent'
-	///   in the wallet will be returned. If `false`, spent outputs will omitted
+	///   in the wallet will be returned. If `false`, spent outputs will be omitted
 	///   from the results.
 	/// * `refresh_from_node` - If true, the wallet will attempt to contact
 	///   a node (via the [`NodeClient`](grin_wallet_libwallet::NodeClient)
@@ -429,7 +429,7 @@ where
 	/// * `(bool, Vec<OutputCommitMapping>)` - A tuple:
 	/// * The first `bool` element indicates whether the data was successfully
 	///   refreshed from the node (note this may be false even if the `refresh_from_node`
-	///   argument was set to `true`.
+	///   argument was set to `true`).
 	/// * The second element contains a vector of
 	///   [OutputCommitMapping](grin_wallet_libwallet::OutputCommitMapping)
 	///   of which each element is a mapping between the wallet's internal
@@ -564,7 +564,7 @@ where
 	/// * `(bool, Vec<TxLogEntry)` - A tuple:
 	/// * The first `bool` element indicates whether the data was successfully
 	///   refreshed from the node (note this may be false even if the `refresh_from_node`
-	///   argument was set to `true`.
+	///   argument was set to `true`).
 	/// * The second element contains the set of retrieved
 	///   [TxLogEntries](grin_wallet_libwallet::TxLogEntry)
 	///
@@ -643,7 +643,7 @@ where
 	/// * (`bool`, [`WalletInfo`](grin_wallet_libwallet::WalletInfo)) - A tuple:
 	/// * The first `bool` element indicates whether the data was successfully
 	///   refreshed from the node (note this may be false even if the `refresh_from_node`
-	///   argument was set to `true`.
+	///   argument was set to `true`).
 	/// * The second element contains the Summary [`WalletInfo`](grin_wallet_libwallet::WalletInfo)
 	///
 	/// # Example
@@ -1744,7 +1744,7 @@ where
 	/// # Arguments
 	///
 	/// * `dir`: The new top-level directory path (either relative to current directory or
-	///   absolute.
+	///   absolute).
 	///
 	/// # Returns
 	/// * Ok if successful
@@ -1906,7 +1906,7 @@ where
 	/// // Create configuration
 	/// let result = api_owner.create_config(&ChainTypes::Mainnet, None, None, None);
 	///
-	/// // create new wallet wirh random seed
+	/// // create new wallet with random seed
 	/// let pw = ZeroingString::from("my_password");
 	/// let result = api_owner.create_wallet(None, None, 0, pw);
 	///
@@ -2168,7 +2168,7 @@ where
 	///   transactions if needs be.
 	/// * Look up transactions by kernel in cases where it's necessary (for instance, when
 	///   there are no change outputs for a transaction and transaction status can't be
-	///   inferred from the output state.
+	///   inferred from the output state).
 	/// * Incrementally perform a scan of the UTXO set, correcting outputs and transactions
 	///   where their local state differs from what's on-chain. The wallet stores the last
 	///   position scanned, and will scan back 100 blocks worth of UTXOs on each update, to
@@ -2657,7 +2657,7 @@ where
 	/// * Reproducing the signed message `amount|kernel_commitment|sender_address`
 	/// * Validating the proof's `recipient_sig` against the message using the recipient's
 	///   address as the public key and
-	/// * Validating the proof's `sender_sig` against the message using the senders's
+	/// * Validating the proof's `sender_sig` against the message using the sender's
 	///   address as the public key
 	///
 	/// This function also checks whether the sender or recipient address belongs to the currently
