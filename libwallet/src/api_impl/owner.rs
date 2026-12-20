@@ -634,15 +634,38 @@ where
 			"Transaction ID or Slate UUID must be specified".to_owned(),
 		));
 	}
+	let refresh_txs_from_node = if refresh_from_node {
+		!update_wallet_state(
+			wallet_inst.clone(),
+			keychain_mask,
+			status_send_channel,
+			false,
+		)?
+	} else {
+		false
+	};
 	let (_, mut txs) = retrieve_txs(
 		wallet_inst,
 		keychain_mask,
 		status_send_channel,
-		refresh_from_node,
+		refresh_txs_from_node,
 		tx_id,
 		tx_slate_id,
 		None,
 	)?;
+	if tx_id.is_none()
+		&& txs.len() == 2
+		&& txs
+			.iter()
+			.filter(|t| t.tx_type == TxLogEntryType::TxSent)
+			.count() == 1
+		&& txs
+			.iter()
+			.filter(|t| t.tx_type == TxLogEntryType::TxReceived)
+			.count() == 1
+	{
+		txs.retain(|t| t.tx_type == TxLogEntryType::TxSent);
+	}
 	if txs.len() != 1 {
 		return Err(Error::PaymentProofRetrieval(
 			"Transaction doesn't exist".to_owned(),
@@ -1648,7 +1671,6 @@ where
 		&& (height >= cutoff
 			|| (*parent != w.parent_key_id() && w.last_confirmed_height()? >= cutoff))
 	{
-
 		return Err(Error::TransactionExpired);
 	}
 	Ok(tip.unwrap_or(height))
