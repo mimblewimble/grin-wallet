@@ -9,6 +9,6 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "jayson": "^5.0.0"
+    "jayson": "^5.1.0"
   }
 }
