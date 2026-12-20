@@ -195,7 +195,7 @@ where
 	/// so, use a DB backend for all operations.
 	pub fn exists(data_file_dir: &str) -> bool {
 		let db_path = Path::new(data_file_dir).join(DB_DIR);
-		db_path.exists()
+		db_path.join("multi_lmdb/data.mdb").is_file() || db_path.join("lmdb/data.mdb").is_file()
 	}
 
 	/// Set the keychain, which should already be initialized

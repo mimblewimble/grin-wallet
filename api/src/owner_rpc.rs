@@ -2839,6 +2839,11 @@ pub fn run_doctest_owner(
 	api_owner.doctest_mode = true;
 	if request["method"] == "set_top_level_directory" {
 		api_owner.close_wallet(None).unwrap();
+	} else if request["method"] == "create_wallet" {
+		api_owner.close_wallet(None).unwrap();
+		api_owner
+			.set_top_level_directory(&format!("{}/new", test_dir))
+			.unwrap();
 	}
 	let owner_api = &api_owner as &dyn OwnerRpc;
 	let res = owner_api.handle_request(request).as_option();

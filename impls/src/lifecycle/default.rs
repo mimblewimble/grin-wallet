@@ -27,7 +27,13 @@ use crate::util::ZeroingString;
 use grin_util::logger::LoggingConfig;
 use grin_wallet_config::config::reload_global_config;
 use std::fs;
-use std::path::{PathBuf, MAIN_SEPARATOR};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+
+fn set_owner_permissions(dir: &Path) {
+	if let Err(e) = grin_util::file::set_owner_permissions(dir) {
+		error!("Cannot set owner permissions for {}: {}", dir.display(), e);
+	}
+}
 
 pub struct DefaultLCProvider<C, K>
 where
@@ -173,10 +179,12 @@ where
 		password: ZeroingString,
 		test_mode: bool,
 	) -> Result<(), Error> {
-		let mut data_dir_name = PathBuf::from(&self.data_dir);
-		data_dir_name.push(GRIN_WALLET_DIR);
-		let data_dir_name = data_dir_name.to_str().unwrap();
-		if !test_mode && WalletSeed::seed_file_exists(data_dir_name) {
+		let mut data_dir = PathBuf::from(&self.data_dir);
+		data_dir.push(GRIN_WALLET_DIR);
+		let data_dir_name = data_dir.to_str().unwrap();
+		let seed_exists = WalletSeed::seed_file_exists(data_dir_name);
+		if !test_mode && seed_exists {
+			config::check_for_empty_seed(&data_dir)?;
 			let msg = format!("Wallet seed already exists at: {}", data_dir_name);
 			return Err(Error::WalletSeedExists(msg));
 		}
@@ -189,7 +197,14 @@ where
 			test_mode,
 		)
 		.map_err(|e| Error::Lifecycle(format!("Error creating wallet seed: {}", e)))?;
-		info!("Wallet seed file created");
+
+		if seed_exists && WalletBackend::<C, K>::exists(data_dir_name) {
+			return Ok(());
+		}
+
+		if !seed_exists {
+			info!("Wallet seed file created");
+		}
 		let mut wallet: WalletBackend<C, K> =
 			match WalletBackend::new(data_dir_name, self.node_client.clone()) {
 				Err(e) => {
@@ -201,11 +216,15 @@ where
 			};
 		// Save init status of this wallet, to determine whether it needs a full UTXO scan
 		let mut batch = wallet.batch_no_mask()?;
-		match mnemonic {
-			Some(_) => batch.save_init_status(WalletInitStatus::InitNeedsScanning)?,
-			None => batch.save_init_status(WalletInitStatus::InitNoScanning)?,
-		};
+		batch.save_init_status(if seed_exists || mnemonic.is_some() {
+			WalletInitStatus::InitNeedsScanning
+		} else {
+			WalletInitStatus::InitNoScanning
+		})?;
 		batch.commit()?;
+
+		set_owner_permissions(&data_dir);
+
 		info!("Wallet database backend created at {}", data_dir_name);
 		Ok(())
 	}
@@ -217,12 +236,17 @@ where
 		create_mask: bool,
 		use_test_rng: bool,
 	) -> Result<Option<SecretKey>, Error> {
-		let mut data_dir_name = PathBuf::from(&self.data_dir);
-		data_dir_name.push(GRIN_WALLET_DIR);
-		let data_dir_name = data_dir_name.to_str().unwrap();
+		let mut data_dir = PathBuf::from(&self.data_dir);
+		data_dir.push(GRIN_WALLET_DIR);
+
+		let data_dir_name = data_dir.to_str().unwrap();
 		if !WalletSeed::seed_file_exists(data_dir_name) {
 			return Err(Error::WalletSeedDoesntExist);
 		}
+		config::check_for_empty_seed(&data_dir)?;
+
+		set_owner_permissions(&data_dir);
+
 		let mut wallet: WalletBackend<C, K> =
 			match WalletBackend::new(data_dir_name, self.node_client.clone()) {
 				Err(e) => {
@@ -390,6 +414,85 @@ mod tests {
 	}
 
 	#[test]
+	#[cfg(any(unix, windows))]
+	fn owner_permissions() -> std::io::Result<()> {
+		let test_dir = "test_output/owner_permissions";
+		let _ = fs::remove_dir_all(test_dir);
+		global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
+		let mut provider = provider(test_dir);
+		let data_dir = PathBuf::from(test_dir).join(GRIN_WALLET_DIR);
+		let password = ZeroingString::from("password");
+		provider
+			.create_wallet(None, None, 0, password.clone(), false)
+			.unwrap();
+		provider.close_wallet(None).unwrap();
+
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let seed = data_dir.join(SEED_FILE);
+			let db = data_dir.join("db/multi_lmdb/data.mdb");
+			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
+			assert!(grin_util::file::has_owner_permissions(&seed).unwrap());
+			assert!(grin_util::file::has_owner_permissions(&db).unwrap());
+
+			let mnemonic = provider.get_mnemonic(None, password.clone()).unwrap();
+			provider
+				.recover_from_mnemonic(mnemonic, password.clone())
+				.unwrap();
+			assert_eq!(fs::metadata(&seed)?.permissions().mode() & 0o777, 0o600);
+
+			fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o777))?;
+			fs::set_permissions(&seed, fs::Permissions::from_mode(0o644))?;
+			fs::set_permissions(&db, fs::Permissions::from_mode(0o644))?;
+			provider.open_wallet(None, password, false, false).unwrap();
+			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
+			assert_eq!(fs::metadata(seed)?.permissions().mode() & 0o777, 0o600);
+			assert_eq!(fs::metadata(db)?.permissions().mode() & 0o777, 0o600);
+		}
+		#[cfg(windows)]
+		{
+			use windows_permissions::{
+				constants::{AceFlags, SeObjectType::SE_FILE_OBJECT, SecurityInformation},
+				utilities::current_process_sid,
+				wrappers::{
+					ConvertStringSecurityDescriptorToSecurityDescriptor as parse_descriptor,
+					GetNamedSecurityInfo, SetNamedSecurityInfo,
+				},
+			};
+			let user = current_process_sid()?;
+			let info = SecurityInformation::Dacl;
+			let check = |file: &Path, inherited: bool| -> std::io::Result<()> {
+				for (path, count) in [(data_dir.as_path(), 2), (file, 1)] {
+					let sd = GetNamedSecurityInfo(path, SE_FILE_OBJECT, info)?;
+					let acl = sd.dacl().unwrap();
+					assert_eq!(acl.len(), count);
+					for i in 0..count {
+						let ace = acl.get_ace(i).unwrap();
+						assert_eq!(ace.sid(), Some(&*user));
+						if path == file {
+							assert_eq!(ace.flags().contains(AceFlags::Inherited), inherited);
+						}
+					}
+				}
+				Ok(())
+			};
+			check(&data_dir.join(SEED_FILE), false)?;
+
+			// Drop inheritable permissions before reopening
+			let sd = parse_descriptor(&format!("D:(A;;FA;;;{user})"))?;
+			let acl = sd.dacl().unwrap();
+			SetNamedSecurityInfo(&data_dir, SE_FILE_OBJECT, info, None, None, Some(acl), None)?;
+			provider.open_wallet(None, password, false, false).unwrap();
+			let child = data_dir.join("child");
+			File::create(&child)?;
+			check(&child, true)?;
+		}
+		provider.close_wallet(None).unwrap();
+		fs::remove_dir_all(test_dir)
+	}
+
+	#[test]
 	fn missing_wallet_data() {
 		let test_dir = "test_output/missing_wallet_data";
 		let _ = fs::remove_dir_all(test_dir);
@@ -402,6 +505,18 @@ mod tests {
 			.unwrap_err();
 		assert_eq!(error, Error::WalletSeedDoesntExist);
 		assert!(!data_dir.exists());
+
+		fs::create_dir_all(&data_dir).unwrap();
+		let seed = data_dir.join(SEED_FILE);
+		File::create(&seed).unwrap();
+		let password = ZeroingString::from("test");
+		let create = provider.create_wallet(None, None, 0, password.clone(), false);
+		let open = provider.open_wallet(None, password, false, false);
+		for error in [create.unwrap_err(), open.unwrap_err()] {
+			assert!(error.to_string().contains("Wallet seed file is empty"));
+		}
+		assert_eq!(fs::metadata(seed).unwrap().len(), 0);
+		fs::remove_dir_all(test_dir).unwrap();
 	}
 
 	#[test]
@@ -415,10 +530,46 @@ mod tests {
 		provider
 			.create_wallet(None, None, 0, password.clone(), false)
 			.unwrap();
-		let mnemonic = provider.get_mnemonic(None, password).unwrap();
+		let mnemonic = provider.get_mnemonic(None, password.clone()).unwrap();
 
 		assert_eq!(mnemonic.split_whitespace().count(), 24);
+		provider
+			.create_wallet(None, Some(mnemonic), 0, password.clone(), true)
+			.unwrap();
+		provider.open_wallet(None, password, false, false).unwrap();
+		assert!(matches!(
+			provider.wallet_inst().unwrap().init_status().unwrap(),
+			WalletInitStatus::InitNoScanning
+		));
+		provider.close_wallet(None).unwrap();
 		fs::remove_dir_all(test_dir).unwrap();
+	}
+
+	#[test]
+	fn missing_wallet_db() -> Result<(), Error> {
+		let dir = "test_output/missing_wallet_db";
+		let _ = fs::remove_dir_all(dir);
+		global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
+		let mut provider = provider(dir);
+		let password = ZeroingString::from("test");
+		let db = Path::new(dir).join(GRIN_WALLET_DIR).join("db");
+		provider.create_wallet(None, None, 0, password.clone(), false)?;
+		let mnemonic = provider.get_mnemonic(None, password.clone())?;
+
+		for (empty_dir, phrase) in [(false, Some(mnemonic)), (true, None)] {
+			fs::remove_dir_all(&db)?;
+			if empty_dir {
+				fs::create_dir(&db)?;
+			}
+			provider.create_wallet(None, phrase, 0, password.clone(), true)?;
+			assert!(db.join("multi_lmdb/data.mdb").is_file());
+			provider.open_wallet(None, password.clone(), false, false)?;
+			let status = provider.wallet_inst()?.init_status()?;
+			assert!(matches!(status, WalletInitStatus::InitNeedsScanning));
+			provider.close_wallet(None)?;
+		}
+		fs::remove_dir_all(dir)?;
+		Ok(())
 	}
 
 	#[test]
