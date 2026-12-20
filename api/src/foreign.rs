@@ -229,7 +229,7 @@ where
 	/// `key_id` - reuse an unconfirmed coinbase key or assign the next available one
 	///
 	/// # Returns
-	/// * `Ok`([`cb_data`](grin_wallet_libwallet::CbData)`)` if successful. This
+	/// * Ok([`cb_data`](grin_wallet_libwallet::CbData)) if successful. This
 	///   will contain the corresponding output, kernel and keyID used to create the coinbase output.
 	/// * or [`libwallet::Error`](grin_wallet_libwallet::Error) if an error is encountered.
 	///
@@ -300,7 +300,7 @@ where
 	///
 	/// # Returns
 	/// * a result containing:
-	/// * `Ok`([`slate`](grin_wallet_libwallet::Slate)`)` if successful,
+	/// * Ok([`slate`](grin_wallet_libwallet::Slate)) if successful,
 	///   containing the new slate updated with the recipient's output and public signing information.
 	/// * or [`libwallet::Error`](grin_wallet_libwallet::Error) if an error is encountered.
 	///
@@ -436,7 +436,6 @@ where
 	/// # let slate = Slate::blank(2, true);
 	///
 	/// let slate = api_foreign.finalize_tx(&slate, true);
-	/// // if okay, then post via the owner API
 	/// ```
 	pub fn finalize_tx(&self, slate: &Slate, post_automatically: bool) -> Result<Slate, Error> {
 		let mut w_lock = self.wallet_inst.lock();

@@ -2666,7 +2666,7 @@ where
 	/// # Arguments
 	/// * `keychain_mask` - Wallet secret mask to XOR against the stored wallet seed before using, if
 	///   being used.
-	/// * `proof` A [PaymentProof](grin_wallet_libwallet::PaymentProof))
+	/// * `proof` A [PaymentProof](grin_wallet_libwallet::PaymentProof)
 	///
 	/// # Returns
 	/// * Ok((bool, bool)) if the proof is valid. The first boolean indicates whether the sender
