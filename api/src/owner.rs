@@ -14,20 +14,23 @@
 
 //! Owner API External Definition
 
+use crate::config::config::get_global_tor_config;
 use crate::config::config::{reload_global_config, update_global_config, WALLET_CONFIG_FILE_NAME};
-use crate::config::{TorConfig, WalletConfig};
+use crate::config::{TorWalletConfig, WalletConfig};
 use crate::core::core::OutputFeatures;
 use crate::core::global;
-use crate::impls::SlateSender as _;
+use crate::impls::HttpSlateSender as _;
 use crate::impls::TorSlateSender;
 use crate::keychain::{Identifier, Keychain};
 use crate::libwallet::api_impl::owner_updater::{start_updater_log_thread, StatusMessage};
 use crate::libwallet::api_impl::types::update_tx_slate_state;
-use crate::libwallet::api_impl::{owner, owner_updater};
+use crate::libwallet::api_impl::{foreign, owner, owner_updater};
 use crate::libwallet::contract::types::{
 	ContractNewArgsAPI, ContractRevokeArgsAPI, ContractSetupArgsAPI, ContractView,
 };
 use crate::libwallet::mwixnet::{parse_mwixnet_response, MwixnetResponse, SwapReq};
+use crate::libwallet::mwixnet::MwixnetClient;
+use crate::libwallet::mwixnet::MwixnetClientImpl;
 use crate::libwallet::mwixnet::{MixnetReqCreationParams, MwixnetReqCreationResult};
 use crate::libwallet::slatepack::SlatepackAddressIndex;
 use crate::libwallet::wallet_lock;
@@ -41,9 +44,8 @@ use crate::libwallet::{
 use crate::util::logger::LoggingConfig;
 use crate::util::secp::{key::SecretKey, pedersen::Commitment};
 use crate::util::{from_hex, static_secp_instance, Mutex, ZeroingString};
-use grin_wallet_util::OnionV3Address;
-use impls::json_rpc;
-use impls::tor::arti::tor_post;
+
+use grin_tor::ov3::OnionV3Address;
 
 use chrono::prelude::*;
 use ed25519_dalek::SigningKey as DalekSecretKey;
@@ -245,7 +247,7 @@ where
 	/// * `Ok(())` if the config was correctly saved
 	/// * or [`libwallet::Error`](../grin_wallet_libwallet/struct.Error.html) if an error is encountered.
 	///
-	pub fn set_tor_config(&self, tor_config: Option<TorConfig>) -> Result<(), Error> {
+	pub fn set_tor_config(&self, tor_config: Option<TorWalletConfig>) -> Result<(), Error> {
 		let _wallet_lock = self.wallet_inst.lock();
 		update_global_config(&self.config_path(), |config| {
 			if let Some(tor_config) = tor_config {
@@ -749,6 +751,8 @@ where
 	///   Set `skip_tor` explicitly or check [`retrieve_txs`](struct.Owner.html#method.retrieve_txs)
 	///   for the slate ID before locking manually.
 	/// * or [`libwallet::Error`](../grin_wallet_libwallet/struct.Error.html) if an error is encountered.
+	///   If delivery is unclear, auto-cancel leaves the outputs locked and returns
+	///   an error with the slate ID.
 	///
 	/// # Remarks
 	///
@@ -800,28 +804,23 @@ where
 
 		let tor_config = send_args
 			.as_ref()
-			.map(|_| crate::tor_config::load(&self.config_path()))
+			.map(|_| get_global_tor_config(&self.config_path()))
 			.transpose()?;
 
 		let init_send_tx = |w: &mut WalletBackend<C, K>, args: &mut InitTxArgs| {
 			if args.address_index.is_none() && args.estimate_only != Some(true) {
-				let parent_key_id = match &args.src_acct_name {
-					Some(name) => w.get_acct_path(name.clone())?.map(|account| account.path),
-					None => None,
-				}
-				.unwrap_or_else(|| w.parent_key_id());
+				let parent_key_id = w.parent_key_id_for(args.src_acct_name.as_deref())?;
 				args.address_index = Some(w.next_tx_slatepack_address_index(&parent_key_id)?);
 			}
 			owner::init_send_tx(w, keychain_mask, args.clone(), self.doctest_mode)
 		};
 
-		// Helper functionality. If send arguments exist, attempt to send sync and
-		// finalize
+		// Helper functionality. If send arguments exist, attempt to send sync and finalize.
 		match send_args {
 			Some(sa) => {
-				let slate = {
+				let late_lock = args.late_lock.unwrap_or(false);
+				let (slate, tc) = {
 					wallet_lock!(self.wallet_inst, w);
-					let late_lock = args.late_lock.unwrap_or(false);
 					let slate = init_send_tx(w, &mut args)?;
 					let tc = tor_config.as_ref().ok_or_else(|| {
 						Error::TorConfig("Tor config was not loaded with send arguments".into())
@@ -833,16 +832,9 @@ where
 					if !late_lock {
 						owner::tx_lock_outputs(w, keychain_mask, &slate)?;
 					}
-
-					slate
+					(slate, tc)
 				};
-				let res = try_slatepack_sync_workflow(
-					&slate,
-					dest.as_ref().unwrap(),
-					tor_config,
-					None,
-					false,
-				);
+				let res = try_slatepack_sync_workflow(&slate, dest.as_ref().unwrap(), tc, false);
 				match res {
 					Ok(s) => {
 						// Output slatepack message to file.
@@ -875,7 +867,20 @@ where
 					}
 					Err(e) => {
 						error!("Error on sending over Tor: {}", e);
-						Ok(slate)
+						let cancel_on_failure = sa.cancel_on_failure.unwrap_or(false);
+						if should_cancel_failed_send(&e, cancel_on_failure, late_lock) {
+							owner::cancel_failed_send(
+								self.wallet_inst.clone(),
+								keychain_mask,
+								slate.id,
+							)
+							.map_err(|e| Error::AutoCancelFailed(slate.id, e.to_string()))?;
+							Err(Error::TransactionWasCancelled(slate.id.to_string()))
+						} else if cancel_on_failure && !late_lock {
+							Err(Error::SlateDeliveryUncertain(slate.id, e.to_string()))
+						} else {
+							Ok(slate)
+						}
 					}
 				}
 			}
@@ -885,6 +890,104 @@ where
 				Ok(slate)
 			}
 		}
+	}
+
+	/// Sends to an existing account in this wallet, including the source account
+	/// Receives and finalizes locally without changing the active account
+	/// This is an on-chain transaction with the usual fees
+	///
+	/// # Arguments
+	/// * `keychain_mask` - Wallet secret mask, if used
+	/// * `args` - Send arguments as for [`init_send_tx`](Self::init_send_tx)
+	///   `send_args` must be unset and explicit source accounts must exist
+	///   `estimate_only` returns an estimate without receiving, finalizing or posting
+	/// * `dest_acct_name` - Existing account to receive the funds
+	/// * `payment_proof` - Create a proof using the destination account's address
+	///   This replaces `args.payment_proof_recipient_address`
+	/// * `post_tx` - Post the finalized transaction to the node
+	/// * `fluff` - Skip Dandelion when posting
+	///
+	/// # Returns
+	/// The finalized slate, or an estimate when requested
+	/// On error, completed wallet steps remain available for recovery
+	/// If posting fails, retrieve the stored transaction and retry [`post_tx`](Self::post_tx)
+	///
+	/// # Example
+	/// ```
+	/// # grin_wallet_api::doctest_helper_setup_doc_env!(wallet, wallet_config);
+	/// let api = Owner::new(wallet, None, std::path::PathBuf::from("grin-wallet.toml"));
+	/// let args = InitTxArgs {
+	///     amount: 1_000_000_000,
+	///     ..Default::default()
+	/// };
+	/// let result = api.send_to_account(None, args, "default", true, false, false);
+	/// if let Ok(slate) = result {
+	///     assert_eq!(slate.state, libwallet::SlateState::Standard3);
+	///     // Post separately when ready
+	///     let result = api.post_tx(None, &slate, false);
+	/// }
+	/// ```
+	pub fn send_to_account(
+		&self,
+		keychain_mask: Option<&SecretKey>,
+		mut args: InitTxArgs,
+		dest_acct_name: &str,
+		payment_proof: bool,
+		post_tx: bool,
+		fluff: bool,
+	) -> Result<Slate, Error> {
+		if args.send_args.is_some() {
+			return Err(Error::GenericError(
+				"send_args cannot be used with send_to_account".into(),
+			));
+		}
+		let slate = {
+			wallet_lock!(self.wallet_inst, w);
+			let parent = w
+				.get_acct_path(dest_acct_name.to_owned())?
+				.ok_or_else(|| Error::UnknownAccountLabel(dest_acct_name.to_owned()))?
+				.path;
+			if let Some(source) = args.src_acct_name.as_ref() {
+				if w.get_acct_path(source.clone())?.is_none() {
+					return Err(Error::UnknownAccountLabel(source.clone()));
+				}
+			}
+			args.payment_proof_recipient_address = if payment_proof {
+				let key = libwallet::address::address_from_derivation_path(
+					&w.keychain(keychain_mask)?,
+					&parent,
+					SlatepackAddressIndex(0),
+				)?;
+				Some(SlatepackAddress::try_from(&key)?)
+			} else {
+				None
+			};
+			if args.address_index.is_none() && args.estimate_only != Some(true) {
+				let parent_key_id = w.parent_key_id_for(args.src_acct_name.as_deref())?;
+				args.address_index = Some(w.next_tx_slatepack_address_index(&parent_key_id)?);
+			}
+			let estimate = args.estimate_only.unwrap_or(false);
+			let late_lock = args.late_lock.unwrap_or(false);
+			let slate = owner::init_send_tx(w, keychain_mask, args, self.doctest_mode)?;
+			if estimate {
+				return Ok(slate);
+			}
+			if !late_lock {
+				owner::tx_lock_outputs(w, keychain_mask, &slate)?;
+			}
+			let slate = foreign::receive_tx(
+				w,
+				keychain_mask,
+				&slate,
+				Some(dest_acct_name),
+				self.doctest_mode,
+			)?;
+			owner::finalize_tx(w, keychain_mask, &slate)?
+		};
+		if post_tx {
+			self.post_tx(keychain_mask, &slate, fluff)?;
+		}
+		Ok(slate)
 	}
 
 	/// Issues a new invoice transaction slate, essentially a `request for payment`.
@@ -1037,6 +1140,12 @@ where
 	/// equaling the amount + fees, as well as perform round 1 and 2 of signature
 	/// creation.
 	///
+	/// Invoice expiry is checked when paying
+	///
+	/// New payments use only the payer's TTL for automatic cancellation
+	///
+	/// Payments created before the upgrade may inherit the invoice TTL at lock time
+	///
 	/// Callers should note that no prompting of the user will be done by this function
 	/// it is up to the caller to present the request for payment to the user
 	/// and verify that payment should go ahead.
@@ -1046,6 +1155,10 @@ where
 	/// function will attempt to send the slate back to the initiator using the slatepack sync
 	/// send (TOR). If providing this argument, check the `state` field of the slate to see if the
 	/// sync_send was successful (it should be I3 if the sync sent successfully).
+	///
+	/// A Tor attempt locks the outputs even if sending fails, so do not lock them again
+	/// If sending was not requested or was skipped, call
+	/// [`tx_lock_outputs`](struct.Owner.html#method.tx_lock_outputs) before forwarding manually
 	///
 	/// This function also stores the final transaction in the user's wallet files for retrieval
 	/// via the [`get_stored_tx`](struct.Owner.html#method.get_stored_tx) function.
@@ -1105,7 +1218,7 @@ where
 		};
 		let tor_config = send_args
 			.as_ref()
-			.map(|_| crate::tor_config::load(&self.config_path()))
+			.map(|_| get_global_tor_config(&self.config_path()))
 			.transpose()?;
 		let slate = {
 			let mut w_lock = self.wallet_inst.lock();
@@ -1122,15 +1235,20 @@ where
 				if self.doctest_mode || !can_send || dest.is_none() {
 					return Ok(slate);
 				}
+				{
+					wallet_lock!(self.wallet_inst, w);
+					owner::tx_lock_outputs(w, keychain_mask, &slate)?;
+				}
 				let dest = dest.unwrap();
-				let res = try_slatepack_sync_workflow(&slate, &dest, Some(tc), None, true);
+				let res = try_slatepack_sync_workflow(&slate, &dest, &tc, true);
 				match res {
 					Ok(s) => {
 						// Update slate state.
 						{
 							let mut w_lock = self.wallet_inst.lock();
 							let w = w_lock.lc_provider()?.wallet_inst()?;
-							let parent_key_id = w.parent_key_id();
+							let parent_key_id =
+								w.parent_key_id_for(args.src_acct_name.as_deref())?;
 							match update_tx_slate_state(w, keychain_mask, &parent_key_id, &s) {
 								Ok(_) => {}
 								Err(e) => error!("Error on updating slate state: {}", e),
@@ -1175,15 +1293,12 @@ where
 	/// # Arguments
 	/// * `keychain_mask` - Wallet secret mask to XOR against the stored wallet seed before using, if
 	///   being used.
-	/// * `slate` - The transaction [`Slate`](../grin_wallet_libwallet/slate/struct.Slate.html). All
-	/// * `participant_id` - The participant id, generally 0 for the party putting in funds, 1 for the
-	///   party receiving.
-	///   elements in the `input` vector of the `tx` field that are found in the wallet's currently
-	///   active account will be set to status `Locked`
+	/// * `slate` - The transaction [`Slate`](../grin_wallet_libwallet/slate/struct.Slate.html) to lock
 	///
 	/// # Returns
 	/// * Ok(()) if successful
-	/// * or [`libwallet::Error`](../grin_wallet_libwallet/struct.Error.html) if an error is encountered.
+	/// * `TransactionExpired` if the context exists but the TTL has expired
+	/// * Missing context error if refresh removed the expired payer context
 	///
 	/// # Example
 	/// Set up as in [`new`](struct.Owner.html#method.new) method above.
@@ -1230,6 +1345,8 @@ where
 	/// Note that this function DOES NOT POST the transaction to a node
 	/// for validation. This is done in separately via the
 	/// [`post_tx`](struct.Owner.html#method.post_tx) function.
+	///
+	/// Any TTL, including one set by the other wallet, requires a live node
 	///
 	/// This function also stores the final transaction in the user's wallet files for retrieval
 	/// via the [`get_stored_tx`](struct.Owner.html#method.get_stored_tx) function.
@@ -1775,11 +1892,12 @@ where
 				"Close the wallet before changing the top-level directory".into(),
 			));
 		}
-		let config_path = PathBuf::from(dir).join(WALLET_CONFIG_FILE_NAME);
+		let dir = dir.replace("\\", "/");
+		let config_path = PathBuf::from(&dir).join(WALLET_CONFIG_FILE_NAME);
 		if config_path.exists() {
 			reload_global_config(&config_path)?;
 		}
-		lc.set_top_level_directory(dir)?;
+		lc.set_top_level_directory(&dir)?;
 		self.config_path.set(config_path);
 		Ok(())
 	}
@@ -1834,7 +1952,7 @@ where
 		chain_type: &global::ChainTypes,
 		wallet_config: Option<WalletConfig>,
 		logging_config: Option<LoggingConfig>,
-		tor_config: Option<TorConfig>,
+		tor_config: Option<TorWalletConfig>,
 	) -> Result<(), Error> {
 		let mut w_lock = self.wallet_inst.lock();
 		let lc = w_lock.lc_provider()?;
@@ -2855,75 +2973,54 @@ where
 		req: &SwapReq,
 		server: OnionV3Address,
 	) -> Result<Option<String>, Error> {
-		let url = format!("{}/v1", server.to_http_str());
-		let rpc_params = serde_json::json!([req]);
-		let rpc_request = json_rpc::build_request("swap", &rpc_params);
-		let tor_config = crate::tor_config::load(&self.config_path())?;
-		let response = match tor_post(&tor_config, &rpc_request, &url) {
-			Ok(response) => response,
-			Err(e) => {
-				return Err(Error::GenericError(format!(
-					"Could not determine whether mwixnet accepted the request: {}",
-					e,
-				)));
-			}
-		};
-		match parse_mwixnet_response(&response).map_err(|e| {
+		let tor_config = get_global_tor_config(&self.config_path())?;
+		grin_tor::start_tor(&tor_config)?;
+		let client = MwixnetClientImpl::new(tor_config, server);
+		let rt = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.map_err(|e| Error::GenericError(format!("Could not create tokio runtime: {}", e)))?;
+		let res = rt.block_on(client.swap(req)).map_err(|e| {
 			Error::GenericError(format!("Could not confirm the mwixnet response: {}", e))
-		})? {
+		})?;
+		match res {
 			MwixnetResponse::Accepted => Ok(None),
 			MwixnetResponse::Rejected(message) => Ok(Some(message)),
 		}
 	}
 }
 
-/// attempt to send slate synchronously with TOR
+/// Attempt to send Slate synchronously over Tor.
 pub fn try_slatepack_sync_workflow(
 	slate: &Slate,
 	dest: &SlatepackAddress,
-	tor_config: Option<TorConfig>,
-	tor_sender: Option<TorSlateSender>,
+	tor_config: &TorWalletConfig,
 	send_to_finalize: bool,
 ) -> Result<Slate, Error> {
-	let mut ret_slate = Slate::blank(2, false);
-	let mut send_sync = |mut sender: TorSlateSender, method_str: &str| match sender
-		.send_tx(slate, send_to_finalize)
-	{
-		Ok(s) => {
-			ret_slate = s;
-			Ok(())
-		}
-		Err(e) => {
-			debug!(
-				"Send ({}): Could not send Slate via {}: {}",
-				method_str, method_str, e
-			);
-			Err(e)
-		}
-	};
-
-	let tor_addr = OnionV3Address::from(dest);
-	let sender = match tor_sender {
-		None => {
-			if let Some(tc) = tor_config {
-				match TorSlateSender::new(&tor_addr.to_http_str(), tc) {
-					Ok(s) => s,
-					Err(e) => {
-						debug!("Send (Tor): Cannot create TOR Slate sender {:?}", e);
-						return Err(e);
-					}
-				}
-			} else {
-				return Err(Error::TorConfig("Tor config is not set".to_string()));
-			}
-		}
-		Some(s) => s,
-	};
+	let sender = TorSlateSender::new(dest, tor_config.clone())
+		.map_err(|e| Error::TorNotSent(format!("Could not create Tor slate sender: {e}")))?;
 	warn!("Attempting to send transaction via Tor");
-	match send_sync(sender, "Tor") {
-		Ok(_) => Ok(ret_slate),
-		Err(e) => Err(e),
-	}
+	let rt = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+		.map_err(|e| Error::TorNotSent(format!("Could not create tokio runtime: {e}")))?;
+	rt.block_on(sender.send(slate, send_to_finalize))
+}
+
+/// Check whether to auto-cancel a failed send
+pub fn should_cancel_failed_send(error: &Error, cancel_on_failure: bool, late_lock: bool) -> bool {
+	cancel_on_failure && !late_lock && matches!(error, Error::TorNotSent(_))
+}
+
+#[test]
+fn auto_cancel_unsent_slate() {
+	let error = Error::TorNotSent("not sent".into());
+	assert!(should_cancel_failed_send(&error, true, false));
+	assert!(!should_cancel_failed_send(&error, false, false));
+	assert!(!should_cancel_failed_send(&error, true, true));
+	let error = Error::TorPossiblySent("no reply".into());
+	assert!(!should_cancel_failed_send(&error, true, false));
+	assert!(!should_cancel_failed_send(&Error::SlateDeser, true, false));
 }
 
 #[doc(hidden)]

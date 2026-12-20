@@ -310,7 +310,7 @@ where
 	// may have a different account active than the one set on the Context.
 	let parent_key_id = context.parent_key_id.clone();
 	for amount in amounts {
-		let key_id = w.next_child_for(&parent_key_id, keychain_mask)?;
+		let key_id = w.next_child_for(keychain_mask, &parent_key_id)?;
 		context.add_output(&key_id, &None, amount);
 		debug!(
 			"contract::utils::add_output_to_ctx => added output to context. Output id: {}, amount: {}",

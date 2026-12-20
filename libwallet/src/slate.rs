@@ -29,8 +29,6 @@ use crate::slate_versions::VersionedSlate;
 use crate::slate_versions::{CURRENT_SLATE_VERSION, GRIN_BLOCK_HEADER_VERSION};
 use crate::{Context, SlateVersion, Slatepack, SlatepackAddress, VersionedBinSlate};
 use chrono::prelude::{DateTime, Utc};
-use ed25519_dalek::Signature as DalekSignature;
-use ed25519_dalek::VerifyingKey as DalekPublicKey;
 use grin_core::core::amount_to_hr_string;
 use grin_core::core::transaction::{
 	FeeFields, Input, Inputs, KernelFeatures, NRDRelativeHeight, Output, OutputFeatures,
@@ -45,6 +43,9 @@ use grin_util::secp::pedersen::RangeProof;
 use grin_util::secp::Signature;
 use grin_util::{secp, static_secp_instance};
 use grin_wallet_util::byte_ser;
+
+use ed25519_dalek::Signature as DalekSignature;
+use ed25519_dalek::VerifyingKey as DalekPublicKey;
 use serde::ser::{Serialize, Serializer};
 use std::fmt;
 use uuid::Uuid;
@@ -226,9 +227,8 @@ pub struct Slate {
 	pub amount: u64,
 	/// fee amount and shift
 	pub fee_fields: FeeFields,
-	/// TTL, the block height at which wallets
-	/// should refuse to process the transaction and unlock all
-	/// associated outputs
+	/// Expiry height, or 0 for no TTL
+	/// A nonzero value stops further slate processing at this height
 	pub ttl_cutoff_height: u64,
 	/// Kernel Features flag -
 	///     0: plain

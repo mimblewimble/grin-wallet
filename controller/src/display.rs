@@ -17,13 +17,14 @@ use crate::core::core::FeeFields;
 use crate::core::core::{self, Inputs, OutputFeatures};
 use crate::core::global;
 use crate::libwallet::contract::types::{ContractView, OwnCommitmentStatus};
+use crate::libwallet::slatepack::SlatepackAddressIndex;
 use crate::libwallet::{
 	address, AcctPathMapping, Error, OutputCommitMapping, OutputStatus, Slate, SlatepackAddress,
 	TxLogEntry, TxLogEntryType, ViewWallet, WalletInfo,
 };
 use crate::util::secp::pedersen::Commitment;
 use crate::util::ToHex;
-use grin_wallet_libwallet::slatepack::SlatepackAddressIndex;
+
 use prettytable;
 use prettytable::format::{FormatBuilder, LinePosition, LineSeparator};
 use std::io::prelude::Write;

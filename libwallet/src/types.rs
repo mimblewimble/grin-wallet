@@ -15,13 +15,13 @@
 //! Types and traits that should be provided by a wallet
 //! implementation
 
-use crate::config::{TorConfig, WalletConfig};
+use crate::config::{TorWalletConfig, WalletConfig};
 use crate::contract::types::ContractSetupArgsAPI;
 use crate::error::Error;
 use crate::slate::PaymentMemo;
 use crate::slate_versions::ser::{dalek_pubkey_serde, option_dalek_sig_serde, option_pubkey_serde};
 use crate::slatepack::SlatepackAddressIndex;
-use crate::{InitTxArgs, SlateState, WalletBackend};
+use crate::{InitTxArgs, Slate, SlateState, WalletBackend};
 use chrono::prelude::*;
 use ed25519_dalek::Signature as DalekSignature;
 use ed25519_dalek::VerifyingKey as DalekPublicKey;
@@ -75,7 +75,7 @@ where
 		file_name: &str,
 		wallet_config: Option<WalletConfig>,
 		logging_config: Option<LoggingConfig>,
-		tor_config: Option<TorConfig>,
+		tor_config: Option<TorWalletConfig>,
 	) -> Result<(), Error>;
 
 	/// Create the seed file and wallet database from a mnemonic or fresh entropy
@@ -364,7 +364,7 @@ impl fmt::Display for OutputStatus {
 /// Verified against `max_tx_weight()` below.
 const MAX_CONTEXT_SIZE: usize = 4 * 1024 * 1024;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone)]
 /// Holds the context for a single aggsig transaction
 pub struct Context {
 	/// Parent key id
@@ -391,7 +391,7 @@ pub struct Context {
 	pub fee: Option<FeeFields>,
 	/// Payment proof sender address derivation path, if needed
 	pub payment_proof_derivation_index: Option<SlatepackAddressIndex>,
-	/// If late-locking, store my tranasction creation prefs
+	/// If late-locking, store my transaction creation prefs
 	/// for later
 	pub late_lock_args: Option<InitTxArgs>,
 	/// for invoice I2 Only, store the tx excess so we can
@@ -407,9 +407,47 @@ pub struct Context {
 	pub contract_ttl_cutoff_height: Option<u64>,
 	/// Untweaked public nonce used for a sender-nonce payment proof
 	pub sender_public_nonce: Option<PublicKey>,
+	/// Own cutoff height, 0 for no TTL and None if not recorded
+	#[serde(with = "secp_ser::opt_string_or_u64")]
+	#[serde(default)]
+	pub ttl_cutoff_height: Option<u64>,
 }
 
 impl Context {
+	pub(crate) fn cutoff_height(local_cutoff: Option<u64>, slate_cutoff: u64) -> Option<u64> {
+		let slate_cutoff = (slate_cutoff != 0).then_some(slate_cutoff);
+		local_cutoff
+			.filter(|height| *height != 0)
+			.into_iter()
+			.chain(slate_cutoff)
+			.min()
+	}
+
+	pub(crate) fn auto_cancel_height(
+		&self,
+		slate: &Slate,
+		sent: Option<&TxLogEntry>,
+	) -> Option<u64> {
+		// Only legacy contexts need a fallback
+		let height = match (self.ttl_cutoff_height, sent) {
+			(Some(height), _) => height,
+			(None, Some(tx)) => tx.ttl_cutoff_height?,
+			(None, None)
+				if self
+					.late_lock_args
+					.as_ref()
+					.is_some_and(|args| args.ttl_blocks.is_none()) =>
+			{
+				return None
+			}
+			(None, None) if matches!(slate.state, SlateState::Standard1 | SlateState::Invoice2) => {
+				slate.ttl_cutoff_height
+			}
+			_ => return None,
+		};
+		(height != 0).then_some(height)
+	}
+
 	/// Create a new context with defaults
 	pub fn new(
 		secp: &Secp256k1,
@@ -460,6 +498,7 @@ impl Context {
 			log_id: None,
 			contract_ttl_cutoff_height: None,
 			sender_public_nonce: None,
+			ttl_cutoff_height: None,
 		}
 	}
 }
@@ -642,6 +681,12 @@ pub enum TxLogEntryType {
 	TxSelfSpend,
 	/// Self Spend Cancelled (has to happen before sent to chain, flag rather than delete)
 	TxSelfSpendCancelled,
+}
+
+impl TxLogEntryType {
+	pub(crate) fn is_cancelled(&self) -> bool {
+		matches!(self, Self::TxSentCancelled | Self::TxReceivedCancelled)
+	}
 }
 
 impl fmt::Display for TxLogEntryType {
@@ -1210,6 +1255,17 @@ mod tests {
 	}
 
 	#[test]
+	fn context_cutoff_default() {
+		let parent = ExtKeychainPath::new(1, 1, 0, 0, 0).to_identifier();
+		let keychain = ExtKeychain::from_random_seed(true).unwrap();
+		let context = Context::new(keychain.secp(), &parent, false, true);
+		let mut value = serde_json::to_value(context).unwrap();
+		value.as_object_mut().unwrap().remove("ttl_cutoff_height");
+		let old: Context = serde_json::from_value(value).unwrap();
+		assert_eq!(old.ttl_cutoff_height, None);
+	}
+
+	#[test]
 	fn big_context_read() {
 		let protocol_ver = ProtocolVersion(3);
 
@@ -1258,7 +1314,7 @@ mod tests {
 			protocol_ver,
 			DeserializationMode::Full,
 		);
-		assert_eq!(read.unwrap_err(), ser::Error::TooLargeReadErr);
+		assert_eq!(read.err(), Some(ser::Error::TooLargeReadErr));
 
 		let parent = ExtKeychainPath::new(1, 1, 0, 0, 0).to_identifier();
 		let sender_keychain = ExtKeychain::from_random_seed(true).unwrap();

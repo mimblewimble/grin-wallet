@@ -61,12 +61,18 @@ where
 	// ... if node isn't available, allow offline functions
 
 	let res = wallet_args::wallet_command(wallet_args, config, node_client, false, |_| {});
+	let stopped = grin_tor::stop_tor();
+	if let Err(ref e) = stopped {
+		log::error!("Unable to stop Tor sender: {}", e);
+	}
 
 	// we need to give log output a chance to catch up before exiting
 	thread::sleep(Duration::from_millis(100));
 
 	if let Err(e) = res {
 		display::print_status(&format!("Wallet command failed: {}", e), json_output);
+		1
+	} else if stopped.is_err() {
 		1
 	} else {
 		display::print_status(

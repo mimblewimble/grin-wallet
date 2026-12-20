@@ -20,7 +20,7 @@ use crate::contract::types::ContractSetupArgsAPI;
 use crate::slate::{PaymentProofType, Slate};
 use crate::slatepack::SlatepackAddressIndex;
 use crate::types::{Context, NodeClient, StoredProofInfo, TxLogEntryType};
-use crate::util::OnionV3Address;
+use grin_tor::ov3::OnionV3Address;
 use crate::{address, Error, OutputData, OutputStatus, TxLogEntry};
 use grin_core::core::{FeeFields, Transaction};
 use grin_core::libtx::tx_fee;

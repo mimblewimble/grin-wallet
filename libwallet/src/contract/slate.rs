@@ -18,7 +18,7 @@ use crate::backend::WalletBackend;
 use crate::slate::{Slate, SlateState};
 use crate::slatepack::SlatepackAddressIndex;
 use crate::types::{Context, NodeClient, OutputData};
-use crate::util::OnionV3Address;
+use grin_tor::ov3::OnionV3Address;
 use crate::Error;
 use grin_core::core::transaction::{Inputs, OutputFeatures, OutputIdentifier};
 use grin_core::libtx::build;

@@ -491,43 +491,31 @@ where
 }
 
 /// Cancel transaction and associated outputs
-pub fn cancel_txs_and_outputs<C, K>(
-	wallet: &mut WalletBackend<C, K>,
-	keychain_mask: Option<&SecretKey>,
-	txs: Vec<(TxLogEntry, Vec<OutputData>)>,
+pub(crate) fn cancel_tx_batch<K: Keychain>(
+	batch: &mut crate::backend::WalletBatch<'_, K>,
+	mut tx: TxLogEntry,
+	outputs: Vec<OutputData>,
 	parent_key_id: &Identifier,
-) -> Result<(), Error>
-where
-	C: NodeClient,
-	K: Keychain,
-{
-	// A single slate can have several tx log entries, so they are all cancelled in one
-	// batch: committing per entry would let a failure part way through leave some of them
-	// cancelled and the rest untouched.
-	let mut batch = wallet.batch(keychain_mask)?;
-
-	for (mut tx, outputs) in txs {
-		for mut o in outputs {
-			// unlock locked outputs
-			if o.status == OutputStatus::Unconfirmed || o.status == OutputStatus::Reverted {
-				batch.delete(&o.key_id, &o.mmr_index)?;
-			}
-			if o.status == OutputStatus::Locked {
-				o.status = OutputStatus::Unspent;
-				batch.save(o)?;
-			}
+) -> Result<(), Error> {
+	for mut o in outputs {
+		// unlock locked outputs
+		if o.status == OutputStatus::Unconfirmed || o.status == OutputStatus::Reverted {
+			batch.delete(&o.key_id, &o.mmr_index)?;
 		}
-		match tx.tx_type {
-			TxLogEntryType::TxSent => tx.tx_type = TxLogEntryType::TxSentCancelled,
-			TxLogEntryType::TxReceived | TxLogEntryType::TxReverted => {
-				tx.tx_type = TxLogEntryType::TxReceivedCancelled
-			}
-			TxLogEntryType::TxSelfSpend => tx.tx_type = TxLogEntryType::TxSelfSpendCancelled,
-			_ => {}
+		if o.status == OutputStatus::Locked {
+			o.status = OutputStatus::Unspent;
+			batch.save(o)?;
 		}
-		batch.save_tx_log_entry(tx, parent_key_id)?;
 	}
-	batch.commit()?;
+	match tx.tx_type {
+		TxLogEntryType::TxSent => tx.tx_type = TxLogEntryType::TxSentCancelled,
+		TxLogEntryType::TxReceived | TxLogEntryType::TxReverted => {
+			tx.tx_type = TxLogEntryType::TxReceivedCancelled
+		}
+		TxLogEntryType::TxSelfSpend => tx.tx_type = TxLogEntryType::TxSelfSpendCancelled,
+		_ => {}
+	}
+	batch.save_tx_log_entry(tx, parent_key_id)?;
 	Ok(())
 }
 
@@ -910,6 +898,28 @@ where
 	Ok(info)
 }
 
+/// Build a coinbase output for height inserting it into wallet
+pub fn build_coinbase_for_height<C, K>(
+	wallet: &mut WalletBackend<C, K>,
+	current_height: u64,
+	keychain_mask: Option<&SecretKey>,
+	block_fees: &BlockFees,
+	test_mode: bool,
+) -> Result<CbData, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	let (out, kern, block_fees) =
+		receive_coinbase(wallet, current_height, keychain_mask, block_fees, test_mode)?;
+
+	Ok(CbData {
+		output: out,
+		kernel: kern,
+		key_id: block_fees.key_id,
+	})
+}
+
 /// Build a coinbase output and insert into wallet
 pub fn build_coinbase<C, K>(
 	wallet: &mut WalletBackend<C, K>,
@@ -921,19 +931,15 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	let (out, kern, block_fees) = receive_coinbase(wallet, keychain_mask, block_fees, test_mode)?;
-
-	Ok(CbData {
-		output: out,
-		kernel: kern,
-		key_id: block_fees.key_id,
-	})
+	let current_height = wallet.w2n_client().get_chain_tip()?.0;
+	build_coinbase_for_height(wallet, current_height, keychain_mask, block_fees, test_mode)
 }
 
 //TODO: Split up the output creation and the wallet insertion
 /// Build a coinbase output and the corresponding kernel
 fn receive_coinbase<C, K>(
 	wallet: &mut WalletBackend<C, K>,
+	current_height: u64,
 	keychain_mask: Option<&SecretKey>,
 	block_fees: &BlockFees,
 	test_mode: bool,
@@ -943,23 +949,40 @@ where
 	K: Keychain,
 {
 	let height = block_fees.height;
-	let lock_height = height + global::coinbase_maturity();
-	let key_id = block_fees.key_id();
-	let parent_key_id = wallet.parent_key_id();
+	if height == 0 || height > current_height + 10 || height < current_height {
+		let err = Error::ReceiveCoinbase(format!(
+			"Invalid block height {}, current node tip is {}",
+			height, current_height
+		));
+		warn!("{}", err);
+		return Err(err);
+	}
 
-	let key_id = match key_id {
-		Some(key_id) => match keys::retrieve_existing_key(wallet, key_id, None) {
-			Ok(k) => k.0,
-			Err(_) => keys::next_available_key(wallet, keychain_mask)?,
-		},
+	let lock_height = height + global::coinbase_maturity();
+	let parent_key_id = wallet.parent_key_id();
+	let reusable = |out: &OutputData| out.is_coinbase && out.status == OutputStatus::Unconfirmed;
+	let existing = match block_fees.key_id() {
+		Some(id) => wallet.get_unindexed(&id)?,
+		None => None,
+	};
+	let key_id = match existing.filter(reusable) {
+		Some(out) => out.key_id,
 		None => keys::next_available_key(wallet, keychain_mask)?,
 	};
 
 	{
-		// Now acquire the wallet lock and write the new output.
+		// Now write the new coinbase output.
 		let amount = reward(block_fees.fees);
 		let commit = wallet.calc_commit_for_cache(keychain_mask, amount, &key_id)?;
 		let mut batch = wallet.batch(keychain_mask)?;
+
+		let existing = batch.get_unindexed(&key_id)?;
+		if existing.is_some_and(|out| !reusable(&out)) {
+			return Err(Error::ReceiveCoinbase(
+				"Key already in use by another output".to_string(),
+			));
+		}
+
 		batch.save(OutputData {
 			root_key_id: parent_key_id,
 			key_id: key_id.clone(),

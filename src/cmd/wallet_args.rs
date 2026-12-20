@@ -26,7 +26,7 @@ use grin_keychain as keychain;
 use grin_util::secp::constants::PEDERSEN_COMMITMENT_SIZE;
 use grin_util::secp::pedersen::Commitment;
 use grin_wallet_api::Owner;
-use grin_wallet_config::{GlobalWalletConfig, TorConfig, WalletConfig};
+use grin_wallet_config::{GlobalWalletConfig, TorWalletConfig, WalletConfig};
 use grin_wallet_controller::command::GlobalArgs;
 use grin_wallet_controller::{command, Error};
 use grin_wallet_impls::{DefaultLCProvider, DefaultWalletImpl};
@@ -526,7 +526,7 @@ pub fn parse_send_args(args: &ArgMatches) -> Result<command::SendArgs, ParseErro
 				true => None,
 			}
 		} else {
-			if !estimate_selection_strategies {
+			if !estimate_selection_strategies && !args.is_present("to_account") {
 				println!("No recipient Slatepack address or provided address invalid. No payment proof will be requested.");
 			}
 			None
@@ -540,6 +540,8 @@ pub fn parse_send_args(args: &ArgMatches) -> Result<command::SendArgs, ParseErro
 	} else {
 		None
 	};
+
+	let cancel_on_failure = args.is_present("cancel_on_failure");
 
 	let bridge = args.value_of("bridge").map(|b| b.to_string());
 
@@ -564,6 +566,7 @@ pub fn parse_send_args(args: &ArgMatches) -> Result<command::SendArgs, ParseErro
 		target_slate_version,
 		outfile,
 		skip_tor,
+		cancel_on_failure,
 		bridge,
 		slatepack_qr,
 		address_index,
@@ -1317,8 +1320,8 @@ where
 	),
 {
 	let mut wallet_config = config.members.wallet.clone();
-	if let Some(dir) = wallet_args.value_of("top_level_dir") {
-		wallet_config.data_file_dir = dir.to_string().clone();
+	if let Some(d) = wallet_args.value_of("top_level_dir") {
+		wallet_config.data_file_dir = d.replace("\\", "/");
 	}
 
 	if let Some(sa) = wallet_args.value_of("api_server_address") {
@@ -1411,7 +1414,7 @@ where
 				&global_wallet_args,
 				wallet_args,
 				test_mode,
-				false,
+				None,
 			)
 		}
 	};
@@ -1435,12 +1438,20 @@ where
 {
 	let mut wallet_lock = wallet.lock();
 	let lc = wallet_lock.lc_provider()?;
-	let mask = lc.open_wallet(
+	let mask = match lc.open_wallet(
 		None,
 		prompt_password(&global_wallet_args.password)?,
 		false,
 		false,
-	)?;
+	) {
+		Ok(m) => m,
+		Err(e) => {
+			if e == grin_wallet_libwallet::Error::WalletSeedDoesntExist {
+				println!("Wallet not found. Run `grin-wallet init` to create a new wallet.")
+			}
+			return Err(Error::from(e));
+		}
+	};
 	if let Some(account) = wallet_args.value_of("account") {
 		let wallet_inst = lc.wallet_inst()?;
 		wallet_inst.set_account_by_name(account)?;
@@ -1453,11 +1464,11 @@ pub fn parse_and_execute<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<SecretKey>,
 	wallet_config: &WalletConfig,
-	tor_config: TorConfig,
+	tor_config: TorWalletConfig,
 	global_wallet_args: &command::GlobalArgs,
 	wallet_args: &ArgMatches,
 	test_mode: bool,
-	cli_mode: bool,
+	listener: Option<&mut Option<command::Listener>>,
 ) -> Result<(), Error>
 where
 	DefaultWalletImpl<C>: WalletInst<'static, L, C, K>,
@@ -1505,7 +1516,7 @@ where
 				bridge,
 				use_tor,
 				&global_wallet_args.clone(),
-				cli_mode,
+				listener,
 				test_mode,
 			)
 		}
@@ -1538,6 +1549,17 @@ where
 		}
 		("send", Some(args)) => {
 			let a = arg_parse!(parse_send_args(args));
+			if let Some(account) = args.value_of("to_account") {
+				return command::send_to_account(
+					owner_api,
+					km,
+					a,
+					tor_config,
+					wallet_config.dark_background_color_scheme.unwrap_or(true),
+					account,
+					!args.is_present("no_payment_proof"),
+				);
+			}
 			command::send(
 				owner_api,
 				km,
