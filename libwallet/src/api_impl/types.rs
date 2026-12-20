@@ -61,7 +61,8 @@ pub struct InitTxArgs {
 	/// a soft limit.
 	pub max_outputs: u32,
 	/// The target number of change outputs to create in the transaction.
-	/// The actual number created will be `num_change_outputs` + whatever remainder is needed.
+	/// Must be at least 1 and cannot exceed the change in nanogrin, if any.
+	/// Any remainder goes to the last change output.
 	pub num_change_outputs: u32,
 	/// If `true`, attempt to use up as many outputs as
 	/// possible to create the transaction, up the 'soft limit' of `max_outputs`. This helps

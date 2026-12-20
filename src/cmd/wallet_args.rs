@@ -485,7 +485,9 @@ pub fn parse_send_args(args: &ArgMatches) -> Result<command::SendArgs, ParseErro
 	// change_outputs
 	let change_outputs = parse_required(args, "change_outputs")?
 		.parse::<std::num::NonZeroU32>()
-		.map_err(|_| ParseError::ArgumentError("Invalid number of change outputs".to_string()))?;
+		.map_err(|_| {
+			ParseError::ArgumentError(format!("Expected 1 to {} change outputs", u32::MAX))
+		})?;
 
 	// fluff
 	let fluff = args.is_present("fluff");
@@ -1420,13 +1422,19 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn invalid_change_outputs() {
+	fn parses_change_outputs() {
 		let yaml = load_yaml!("../bin/grin-wallet.yml");
-		for count in ["0", "4294967296", "4294967297"] {
+		let max = u32::MAX as u64;
+		for count in [max, 0, max + 1, max + 2] {
 			let matches = clap::App::from_yaml(yaml)
-				.get_matches_from_safe(vec!["grin-wallet", "send", "1", "-o", count])
+				.get_matches_from_safe(vec!["grin-wallet", "send", "1", "-o", &count.to_string()])
 				.unwrap();
-			assert!(parse_send_args(matches.subcommand_matches("send").unwrap()).is_err());
+			let args = parse_send_args(matches.subcommand_matches("send").unwrap());
+			if count == max {
+				assert_eq!(args.unwrap().change_outputs, max as usize);
+			} else {
+				assert!(args.is_err());
+			}
 		}
 	}
 
