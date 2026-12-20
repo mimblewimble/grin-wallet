@@ -27,6 +27,7 @@ grin_keychain = { path = "grin/keychain" }
 grin_store = { path = "grin/store" }
 grin_util = { path = "grin/util" }
 grin_tor = { path = "grin/tor" }
+grin_config = { path = "grin/config" }
 
 [dependencies]
 clap = { version = "2.33", features = ["yaml"] }
