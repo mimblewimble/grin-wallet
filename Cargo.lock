@@ -2108,6 +2108,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "fslock-guard"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2406,6 +2416,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "grin_config"
+version = "5.5.2"
+dependencies = [
+ "dirs 2.0.2",
+ "grin_core",
+ "grin_p2p",
+ "grin_servers",
+ "grin_util",
+ "rand 0.6.5",
+ "serde",
+ "serde_derive",
+ "toml 0.5.11",
+]
+
+[[package]]
 name = "grin_core"
 version = "5.5.2"
 dependencies = [
@@ -2502,6 +2527,36 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "grin_servers"
+version = "5.5.2"
+dependencies = [
+ "chrono",
+ "fs2",
+ "futures 0.3.34",
+ "grin_api",
+ "grin_chain",
+ "grin_core",
+ "grin_keychain",
+ "grin_p2p",
+ "grin_pool",
+ "grin_store",
+ "grin_util",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "log",
+ "millisecond",
+ "rand 0.6.5",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "walkdir",
 ]
 
 [[package]]
@@ -2643,6 +2698,7 @@ name = "grin_wallet_config"
 version = "5.5.1"
 dependencies = [
  "dirs 2.0.2",
+ "grin_config",
  "grin_core",
  "grin_tor",
  "grin_util",
@@ -2715,6 +2771,7 @@ dependencies = [
  "static_assertions",
  "thiserror 1.0.69",
  "tokio",
+ "windows-permissions",
  "zeroize",
 ]
 
@@ -3900,6 +3957,12 @@ checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "millisecond"
+version = "0.15.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50ec92f9830414b57204661472c966f7b7717769741b74d18226d398bfe6ab78"
 
 [[package]]
 name = "mime"
@@ -8792,9 +8855,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.10.0"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "constant_time_eq 0.6.2",
  "crc32fast",

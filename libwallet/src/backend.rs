@@ -195,7 +195,7 @@ where
 	/// so, use a DB backend for all operations.
 	pub fn exists(data_file_dir: &str) -> bool {
 		let db_path = Path::new(data_file_dir).join(DB_DIR);
-		db_path.exists()
+		db_path.join("multi_lmdb/data.mdb").is_file() || db_path.join("lmdb/data.mdb").is_file()
 	}
 
 	/// Set the keychain, which should already be initialized
@@ -365,6 +365,11 @@ where
 			format!("Key Id: {}", id)
 		})
 		.map_err(|e| e.into())
+	}
+
+	/// Get output data by id without MMR index.
+	pub(crate) fn get_unindexed(&self, id: &Identifier) -> Result<Option<OutputData>, Error> {
+		Ok(self.db.get_ser(Some(OUTPUT_PREFIX), &id.to_bytes(), None)?)
 	}
 
 	/// Iterate over all output data stored by the backend.
@@ -782,7 +787,6 @@ where
 	keychain: Option<K>,
 }
 
-#[allow(missing_docs)]
 impl<'a, K> WalletBatch<'a, K>
 where
 	K: Keychain,
@@ -812,6 +816,11 @@ where
 			format!("Key ID: {}", id)
 		})
 		.map_err(|e| e.into())
+	}
+
+	/// Get output data by id without MMR index.
+	pub(crate) fn get_unindexed(&self, id: &Identifier) -> Result<Option<OutputData>, Error> {
+		Ok(self.db.get_ser(Some(OUTPUT_PREFIX), &id.to_bytes(), None)?)
 	}
 
 	/// Iterate over all output data stored by the backend.
