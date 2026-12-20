@@ -202,7 +202,9 @@ where
 			return Ok(());
 		}
 
-		info!("Wallet seed file created");
+		if !seed_exists {
+			info!("Wallet seed file created");
+		}
 		let mut wallet: WalletBackend<C, K> =
 			match WalletBackend::new(data_dir_name, self.node_client.clone()) {
 				Err(e) => {
@@ -214,10 +216,11 @@ where
 			};
 		// Save init status of this wallet, to determine whether it needs a full UTXO scan
 		let mut batch = wallet.batch_no_mask()?;
-		match mnemonic {
-			Some(_) => batch.save_init_status(WalletInitStatus::InitNeedsScanning)?,
-			None => batch.save_init_status(WalletInitStatus::InitNoScanning)?,
-		};
+		batch.save_init_status(if seed_exists || mnemonic.is_some() {
+			WalletInitStatus::InitNeedsScanning
+		} else {
+			WalletInitStatus::InitNoScanning
+		})?;
 		batch.commit()?;
 
 		set_owner_permissions(&data_dir);
@@ -540,6 +543,33 @@ mod tests {
 		));
 		provider.close_wallet(None).unwrap();
 		fs::remove_dir_all(test_dir).unwrap();
+	}
+
+	#[test]
+	fn missing_wallet_db() -> Result<(), Error> {
+		let dir = "test_output/missing_wallet_db";
+		let _ = fs::remove_dir_all(dir);
+		global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
+		let mut provider = provider(dir);
+		let password = ZeroingString::from("test");
+		let db = Path::new(dir).join(GRIN_WALLET_DIR).join("db");
+		provider.create_wallet(None, None, 0, password.clone(), false)?;
+		let mnemonic = provider.get_mnemonic(None, password.clone())?;
+
+		for (empty_dir, phrase) in [(false, Some(mnemonic)), (true, None)] {
+			fs::remove_dir_all(&db)?;
+			if empty_dir {
+				fs::create_dir(&db)?;
+			}
+			provider.create_wallet(None, phrase, 0, password.clone(), true)?;
+			assert!(db.join("multi_lmdb/data.mdb").is_file());
+			provider.open_wallet(None, password.clone(), false, false)?;
+			let status = provider.wallet_inst()?.init_status()?;
+			assert!(matches!(status, WalletInitStatus::InitNeedsScanning));
+			provider.close_wallet(None)?;
+		}
+		fs::remove_dir_all(dir)?;
+		Ok(())
 	}
 
 	#[test]
