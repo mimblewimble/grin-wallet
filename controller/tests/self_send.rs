@@ -53,6 +53,7 @@ enum Case {
 	Complete,
 	Sync,
 	Cancel,
+	CancelEarly,
 	Expire,
 	SyncCancel,
 	Repair,
@@ -137,7 +138,7 @@ fn transfer(
 			)?;
 			let sync_fail = matches!(case, Case::Sync | Case::SyncCancel);
 			if sync_fail {
-				api1.set_tor_config(Some(grin_wallet_config::TorConfig {
+				api1.set_tor_config(Some(grin_wallet_config::TorWalletConfig {
 					use_integrated: Some(false),
 					socks_proxy_addr: "invalid".into(),
 					..Default::default()
@@ -149,7 +150,32 @@ fn transfer(
 					post_tx: false,
 					fluff: false,
 					skip_tor: None,
+					cancel_on_failure: None,
 				});
+			}
+			if case == Case::CancelEarly {
+				if invoice {
+					api1.process_invoice_tx(None, &slate, args.clone())?;
+				} else {
+					api1.tx_lock_outputs(None, &slate)?;
+				}
+				api1.set_active_account(None, if invoice { dest } else { source })?;
+				api1.cancel_tx(None, None, Some(slate.id))?;
+				let retry = if invoice {
+					api1.process_invoice_tx(None, &slate, args).map(|_| ())
+				} else {
+					wallet::controller::foreign_single_use(
+						wallet1.clone(),
+						dir.into(),
+						None,
+						|api| api.receive_tx(&slate, Some(dest), None).map(|_| ()),
+					)
+				};
+				assert!(matches!(
+					retry,
+					Err(libwallet::Error::TransactionWasCancelled(_))
+				));
+				return Ok(());
 			}
 			let original = slate.clone();
 			if invoice {
@@ -445,6 +471,11 @@ fn invoice() {
 #[test]
 fn cancel() {
 	for invoice in [false, true] {
+		let dir = format!("test_output/cancel_early_{}", invoice);
+		setup(&dir);
+		transfer(&dir, "a", "a", invoice, false, Case::CancelEarly).unwrap();
+		clean_output_dir(&dir);
+
 		for separate in [false, true] {
 			cases(
 				&format!("test_output/cancel_{}_{}", invoice, separate),
@@ -511,6 +542,7 @@ fn account_send() -> Result<(), libwallet::Error> {
 				post_tx: true,
 				fluff: false,
 				skip_tor: None,
+				cancel_on_failure: None,
 			});
 			assert!(api
 				.send_to_account(mask, remote, "a", true, true, false)

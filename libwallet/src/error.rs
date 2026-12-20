@@ -14,10 +14,11 @@
 
 //! Error types for libwallet
 
-use crate::util;
 use grin_core::core::{amount_to_hr_string, committed, transaction};
 use grin_core::libtx;
+use grin_tor::PostError;
 use grin_util::secp;
+use uuid::Uuid;
 
 /// Wallet errors, mostly wrappers around underlying crypto or I/O errors.
 #[derive(Clone, Eq, PartialEq, Debug, thiserror::Error, Serialize, Deserialize)]
@@ -73,7 +74,7 @@ pub enum Error {
 
 	/// Onion V3 Address Error
 	#[error("Onion V3 Address Error: {0}")]
-	OnionV3Address(#[from] util::OnionV3AddressError),
+	OnionV3Address(String),
 
 	/// Callback implementation error conversion
 	#[error("Trait Implementation error")]
@@ -167,6 +168,14 @@ pub enum Error {
 	#[error("Transaction {0} has been cancelled")]
 	TransactionWasCancelled(String),
 
+	/// Auto-cancel failed
+	#[error("Could not cancel transaction {0} after Tor send failed: {1}")]
+	AutoCancelFailed(Uuid, String),
+
+	/// Auto-cancel skipped after uncertain delivery
+	#[error("Tor delivery for transaction {0} is uncertain: {1}")]
+	SlateDeliveryUncertain(Uuid, String),
+
 	/// Attempt to repost a transaction that's not completed and stored
 	#[error("Transaction building not completed: {0}")]
 	TransactionBuildingNotCompleted(u32),
@@ -239,7 +248,7 @@ pub enum Error {
 	#[error("Can't downgrade slate: {0}")]
 	SlateInvalidDowngrade(String),
 
-	/// Compatibility error between incoming slate versions and what's expected
+	/// Incompatible slate or stored transaction state
 	#[error("Compatibility Error: {0}")]
 	Compatibility(String),
 
@@ -255,9 +264,17 @@ pub enum Error {
 	#[error("Supplied Keychain Mask Token is incorrect")]
 	InvalidKeychainMask,
 
-	/// Tor Process error
-	#[error("Tor Process Error: {0}")]
-	TorProcess(String),
+	/// Generic Tor error
+	#[error("Tor Error: {0}")]
+	Tor(String),
+
+	/// Tor post error if request was not sent.
+	#[error("Tor not sent: {0}")]
+	TorNotSent(String),
+
+	/// Tor post error if request may have been sent.
+	#[error("Tor possibly sent: {0}")]
+	TorPossiblySent(String),
 
 	/// Tor Configuration Error
 	#[error("Tor Config Error: {0}")]
@@ -331,6 +348,10 @@ pub enum Error {
 	#[error("Stored Tx error: {0}")]
 	StoredTx(String),
 
+	/// Receive coinbase error
+	#[error("Receive coinbase error: {0}")]
+	ReceiveCoinbase(String),
+
 	/// Other
 	#[error("Generic error: {0}")]
 	GenericError(String),
@@ -375,6 +396,25 @@ impl From<&str> for Error {
 impl From<bech32::Error> for Error {
 	fn from(error: bech32::Error) -> Error {
 		Error::SlatepackAddress(format!("{}", error))
+	}
+}
+
+impl From<grin_tor::Error> for Error {
+	fn from(error: grin_tor::Error) -> Error {
+		match error {
+			grin_tor::Error::Config(e) => Error::TorConfig(e),
+			grin_tor::Error::Generic(e) => Error::Tor(e),
+			grin_tor::Error::Post(e) => match e {
+				PostError::NotSent(e) => Error::TorNotSent(e),
+				PostError::PossiblySent(e, _, _) => Error::TorPossiblySent(e),
+			},
+		}
+	}
+}
+
+impl From<grin_tor::ov3::OnionV3Error> for Error {
+	fn from(error: grin_tor::ov3::OnionV3Error) -> Error {
+		Error::OnionV3Address(format!("{}", error))
 	}
 }
 

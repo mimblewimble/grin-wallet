@@ -25,7 +25,10 @@ use self::core::global;
 use grin_wallet_libwallet as libwallet;
 use impls::test_framework::{self, LocalWalletClient};
 use impls::{PathToSlate, SlatePutter as _};
-use libwallet::{InitTxArgs, NodeClient};
+use libwallet::{
+	InitTxArgs, NodeClient, SlateState,
+	TxLogEntryType::{TxSent, TxSentCancelled},
+};
 use std::cmp;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -164,8 +167,7 @@ fn scan_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 		assert!(api1.set_active_account(mask1, "named_account_1").is_ok());
 	}
 	// perform a transaction, but don't let it finish
-	{
-		// send to send
+	let (change, received, payment) = {
 		let args = InitTxArgs {
 			src_acct_name: None,
 			amount: reward * 2,
@@ -180,7 +182,15 @@ fn scan_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 		let send_file = format!("{}/part_tx_1.tx", test_dir);
 		PathToSlate(send_file.into()).put_tx(&slate, false)?;
 		api1.tx_lock_outputs(mask1, &slate)?;
-	}
+		wallet_inst!(wallet1, w);
+		libwallet::api_impl::foreign::receive_tx(w, mask1, &slate, Some("account_2"), false)?;
+		let context = w.get_private_context(mask1, slate.id.as_bytes())?;
+		let change = w.get(&context.output_ids[0].0, &None)?;
+		let dest = w.parent_key_id_for(Some("account_2"))?;
+		let received = w.get_tx_log_entry(&slate.id, &dest)?.unwrap();
+		let payment = w.iter()?.find(|o| o.root_key_id == dest).unwrap();
+		(change, received, payment)
+	};
 
 	// check we're all locked
 	let (wallet1_refreshed, wallet1_info) = api1.retrieve_summary_info(mask1, true, 1)?;
@@ -188,10 +198,60 @@ fn scan_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	assert_eq!(wallet1_info.amount_currently_spendable, 0);
 	// unlock/restore
 	api1.scan(mask1, None, true)?;
+	{
+		wallet_inst!(wallet1, w);
+		assert!(w.private_context_iter()?.next().is_none());
+	}
 
 	// check spendable amount again
 	let (_, wallet1_info) = api1.retrieve_summary_info(mask1, true, 1)?;
 	assert_eq!(wallet1_info.amount_currently_spendable, (bh - cm) * reward);
+
+	let spendable = wallet1_info.amount_currently_spendable;
+	let with_change = spendable + change.value;
+	// Simulate repair stopping after cancelling the sender
+	let mut sent = {
+		wallet_inst!(wallet1, w);
+		let parent = w.parent_key_id();
+		let id = received.tx_slate_id.unwrap();
+		let mut batch = w.batch(mask1)?;
+		batch.save(change)?;
+		batch.save(payment)?;
+		let dest = received.parent_key_id.clone();
+		batch.save_tx_log_entry(received, &dest)?;
+		batch.commit()?;
+		w.get_tx_log_entry(&id, &parent)?.unwrap()
+	};
+	assert_eq!(sent.tx_type, TxSentCancelled);
+	let mut args = InitTxArgs {
+		amount: reward,
+		minimum_confirmations: 0,
+		..Default::default()
+	};
+	api1.set_active_account(mask1, "account_2")?;
+	assert!(matches!(
+		api1.init_send_tx(mask1, args.clone()),
+		Err(libwallet::Error::NotEnoughFunds { available: 0, .. })
+	));
+	api1.set_active_account(mask1, "named_account_1")?;
+	args.estimate_only = Some(true);
+	for (state, kind, expected) in [
+		(SlateState::Standard1, TxSentCancelled, spendable),
+		(SlateState::Standard3, TxSentCancelled, spendable),
+		(SlateState::Invoice3, TxSentCancelled, spendable),
+		(SlateState::Standard3, TxSent, with_change),
+	] {
+		{
+			wallet_inst!(wallet1, w);
+			sent.tx_slate_state = Some(state);
+			sent.tx_type = kind;
+			let mut batch = w.batch(mask1)?;
+			batch.save_tx_log_entry(sent.clone(), &sent.parent_key_id)?;
+			batch.commit()?;
+		}
+		let estimate = api1.init_send_tx(mask1, args.clone())?;
+		assert_eq!(estimate.amount, expected);
+	}
 
 	// let logging finish
 	stopper.store(false, Ordering::Relaxed);
