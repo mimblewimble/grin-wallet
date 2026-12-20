@@ -483,13 +483,9 @@ pub fn parse_send_args(args: &ArgMatches) -> Result<command::SendArgs, ParseErro
 	let dest = args.value_of("dest").map(|dest| dest.to_owned());
 
 	// change_outputs
-	let change_outputs = parse_required(args, "change_outputs")?;
-	let change_outputs = parse_u64(change_outputs, "change_outputs")? as usize;
-	if change_outputs == 0 {
-		return Err(ParseError::ArgumentError(
-			"Number of outputs to change not be 0".to_string(),
-		));
-	}
+	let change_outputs = parse_required(args, "change_outputs")?
+		.parse::<std::num::NonZeroU32>()
+		.map_err(|_| ParseError::ArgumentError("Invalid number of change outputs".to_string()))?;
 
 	// fluff
 	let fluff = args.is_present("fluff");
@@ -550,7 +546,7 @@ pub fn parse_send_args(args: &ArgMatches) -> Result<command::SendArgs, ParseErro
 		estimate_selection_strategies,
 		late_lock,
 		dest,
-		change_outputs,
+		change_outputs: change_outputs.get() as usize,
 		fluff,
 		max_outputs,
 		payment_proof_address,
@@ -1420,8 +1416,19 @@ where
 }
 
 #[cfg(test)]
-mod mwixnet_tests {
+mod tests {
 	use super::*;
+
+	#[test]
+	fn invalid_change_outputs() {
+		let yaml = load_yaml!("../bin/grin-wallet.yml");
+		for count in ["0", "4294967296", "4294967297"] {
+			let matches = clap::App::from_yaml(yaml)
+				.get_matches_from_safe(vec!["grin-wallet", "send", "1", "-o", count])
+				.unwrap();
+			assert!(parse_send_args(matches.subcommand_matches("send").unwrap()).is_err());
+		}
+	}
 
 	#[test]
 	fn parses_mwixnet_optional_fee() {

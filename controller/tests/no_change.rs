@@ -88,6 +88,41 @@ fn no_change_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 		selection_strategy_is_use_all: false,
 		..Default::default()
 	};
+	// Include the fee so the change is independent of the output count
+	for (count, change, error) in [
+		(0, 0, "greater than zero"),
+		(0, 1, "greater than zero"),
+		(2, 1, "exceeds total change"),
+		(11, 1000, "Transaction weight"),
+	] {
+		for (estimate, late_lock) in [(false, false), (true, false), (false, true)] {
+			let send = InitTxArgs {
+				amount: reward - change,
+				amount_includes_fee: Some(true),
+				num_change_outputs: count,
+				estimate_only: Some(estimate),
+				late_lock: Some(late_lock),
+				..args.clone()
+			};
+			let err = api1.init_send_tx(mask1, send).unwrap_err();
+			assert!(matches!(err, libwallet::Error::GenericError(msg) if msg.contains(error)));
+		}
+	}
+
+	for change in [3, 5] {
+		let send = InitTxArgs {
+			amount: reward - change,
+			amount_includes_fee: Some(true),
+			num_change_outputs: 3,
+			..args.clone()
+		};
+		let slate = api1.init_send_tx(mask1, send)?;
+		wallet_inst!(wallet1, w);
+		let ctx = w.get_private_context(mask1, slate.id.as_bytes())?;
+		assert_eq!(ctx.output_ids.len(), 3);
+		assert_eq!(ctx.output_ids.iter().map(|o| o.2).sum::<u64>(), change);
+	}
+
 	let mut slate = api1.init_send_tx(mask1, args)?;
 	slate = client1.send_tx_slate_direct("wallet2", &slate)?;
 	api1.tx_lock_outputs(mask1, &slate)?;

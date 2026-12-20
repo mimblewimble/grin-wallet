@@ -418,6 +418,12 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
+	if change_outputs == 0 {
+		return Err(Error::GenericError(
+			"Number of change outputs must be greater than zero".to_string(),
+		));
+	}
+
 	// select some spendable coins from the wallet
 	let (max_outputs, mut coins) = select_coins(
 		wallet,
@@ -460,7 +466,7 @@ where
 		});
 	}
 
-	let num_outputs = change_outputs + 1;
+	let num_outputs = change_outputs.saturating_add(1);
 
 	// We need to add a change address or amount with fee is more than total
 	if total != amount_with_fee {
@@ -504,11 +510,8 @@ where
 	}
 
 	let input_len = coins.len();
-	let output_len = if total == amount_with_fee {
-		1
-	} else {
-		change_outputs + 1
-	};
+	let change = total - amount_with_fee;
+	let output_len = if change == 0 { 1 } else { num_outputs };
 	let tx_weight = Transaction::weight_by_iok(input_len as u64, output_len as u64, 1u64);
 	let max_tx_weight = global::max_tx_weight();
 	if tx_weight > max_tx_weight {
@@ -519,13 +522,13 @@ where
 			amount_includes_fee,
 		);
 		return if max_amount == 0 {
-			let outputs_msg = if change_outputs > 1 {
-				", try reduce outputs amount to change"
+			let outputs_msg = if change > 0 && change_outputs > 1 {
+				", try reducing the number of change outputs"
 			} else {
 				""
 			};
 			let err_msg = format!(
-				"Transaction weight {}, exceeds global max_tx_weight {}{}",
+				"Transaction weight {} exceeds global max_tx_weight {}{}",
 				tx_weight, max_tx_weight, outputs_msg
 			);
 			error!("{}", err_msg);
@@ -538,6 +541,13 @@ where
 			let fee = tx_fee(max_inputs as usize, 1, 1);
 			Err(Error::BigAmountError(max_amount, fee, max_inputs))
 		};
+	}
+
+	if change > 0 && change_outputs as u64 > change {
+		return Err(Error::GenericError(format!(
+			"Number of change outputs {} exceeds total change of {} nG",
+			change_outputs, change
+		)));
 	}
 
 	// If original amount includes fee, the new amount should
@@ -641,7 +651,7 @@ where
 
 /// Selects inputs and change for a transaction
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-pub fn inputs_and_change<C, K, B>(
+fn inputs_and_change<C, K, B>(
 	coins: &[OutputData],
 	wallet: &mut WalletBackend<C, K>,
 	keychain_mask: Option<&SecretKey>,
@@ -693,21 +703,8 @@ where
 			change, num_change_outputs
 		);
 
-		if num_change_outputs == 0 {
-			return Err(Error::GenericError(
-				"Number of outputs to change not be 0".to_string(),
-			));
-		}
-
-		if num_change_outputs as u64 > change {
-			return Err(Error::GenericError(
-				format!("Number of outputs to change {} exceeds total change {}, try reduce num_change_outputs value",
-				num_change_outputs, change),
-			));
-		}
-
 		let part_change = change / num_change_outputs as u64;
-		let remainder_change = change % part_change;
+		let remainder_change = change % num_change_outputs as u64;
 
 		for x in 0..num_change_outputs {
 			// n-1 equal change_outputs and a final one accounting for any remainder
