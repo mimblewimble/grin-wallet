@@ -198,7 +198,7 @@ where
 		)
 		.map_err(|e| Error::Lifecycle(format!("Error creating wallet seed: {}", e)))?;
 
-		if seed_exists {
+		if seed_exists && WalletBackend::<C, K>::exists(data_dir_name) {
 			return Ok(());
 		}
 
@@ -431,6 +431,7 @@ mod tests {
 			let db = data_dir.join("db/multi_lmdb/data.mdb");
 			assert!(grin_util::file::has_owner_permissions(&data_dir).unwrap());
 			assert!(grin_util::file::has_owner_permissions(&seed).unwrap());
+			assert!(grin_util::file::has_owner_permissions(&db).unwrap());
 
 			let mnemonic = provider.get_mnemonic(None, password.clone()).unwrap();
 			provider

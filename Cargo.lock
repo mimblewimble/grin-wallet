@@ -2809,7 +2809,6 @@ dependencies = [
  "serde_derive",
  "serde_json",
  "sha2 0.10.9",
- "static_assertions",
  "strum 0.18.0",
  "strum_macros 0.18.0",
  "thiserror 1.0.69",

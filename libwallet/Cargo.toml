@@ -56,6 +56,3 @@ grin_store = { workspace = true }
 grin_tor = { workspace = true }
 
 #####
-
-[dev-dependencies]
-static_assertions = "1"
