@@ -668,7 +668,7 @@ impl Readable for SlatepackEncMetadataBin {
 	}
 }
 
-/// Read slatepack address from buffer.
+/// Read an address and subtract its length from the remaining bytes
 fn read_slatepack_addr_data<R: Reader>(
 	reader: &mut R,
 	mut bytes_remaining: u32,
@@ -688,7 +688,7 @@ fn read_slatepack_addr_data<R: Reader>(
 }
 
 #[test]
-fn slatepack_bin_basic_ser() -> Result<(), byte_ser::Error> {
+fn slatepack_bin_basic_ser() -> Result<(), grin_wallet_util::byte_ser::Error> {
 	use grin_wallet_util::byte_ser;
 	let mut payload: Vec<u8> = Vec::with_capacity(243);
 	for _ in 0..payload.capacity() {
@@ -971,22 +971,37 @@ fn index_bounds() {
 }
 
 #[test]
-fn decrypt_bad_length_meta_error() -> Result<(), Error> {
-	let mut cursor = Cursor::new(Vec::<u8>::new());
-	let mut writer = ser::BinWriter::new(&mut cursor, ser::ProtocolVersion(4));
-	// write bad metadata length
-	writer.write_u32(1).unwrap();
-	writer.write_u16(0).unwrap();
-	let buf = cursor.into_inner();
-	let mut cursor = Cursor::new(buf);
-
-	let mut reader = ser::BinReader::new(
-		&mut cursor,
+fn slatepack_encrypted_meta_bad_length() {
+	let bytes = [0, 0, 0, 1, 0, 0]; // length 1, flags 0
+	let result: Result<SlatepackEncMetadataBin, _> = ser::deserialize(
+		&mut Cursor::new(bytes),
 		ser::ProtocolVersion(4),
 		ser::DeserializationMode::default(),
 	);
+	assert!(matches!(result, Err(ser::Error::CorruptedData)));
+}
 
-	let des_res = SlatepackEncMetadataBin::read(&mut reader);
-	assert!(matches!(des_res, Err(ser::Error::CorruptedData)));
-	Ok(())
+#[test]
+fn slatepack_bin_bad_length() {
+	use grin_core::global;
+	global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
+
+	let slatepack = Slatepack {
+		sender: Some(SlatepackAddress::random()),
+		..Slatepack::default()
+	};
+	let mut bytes = vec![];
+	ser::serialize(
+		&mut bytes,
+		ser::ProtocolVersion(4),
+		&SlatepackBin(slatepack),
+	)
+	.unwrap();
+	bytes[5..9].copy_from_slice(&0u32.to_be_bytes());
+	let result: Result<SlatepackBin, _> = ser::deserialize(
+		&mut Cursor::new(bytes),
+		ser::ProtocolVersion(4),
+		ser::DeserializationMode::default(),
+	);
+	assert!(matches!(result, Err(ser::Error::CorruptedData)));
 }
