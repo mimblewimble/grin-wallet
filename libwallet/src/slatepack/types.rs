@@ -942,7 +942,13 @@ fn slatepack_decrypt_rejects_malformed_plaintexts() -> Result<(), Error> {
 	global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
 	let (ed_sec_key, addr) = slatepack_test_decryption_key();
 
-	for plaintext in [vec![], vec![0], vec![0, 0, 0], vec![0xff; 4]] {
+	for plaintext in [
+		vec![],
+		vec![0],
+		vec![0, 0, 0],
+		vec![0xff; 4],
+		vec![0, 0, 0, 1, 0],
+	] {
 		let mut slatepack = Slatepack {
 			mode: 1,
 			payload: encrypt_plaintext_to_slatepack_recipient(&addr, &plaintext)?,
