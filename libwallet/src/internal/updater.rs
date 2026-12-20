@@ -544,6 +544,7 @@ where
 								log_id,
 							);
 							t.confirmed = true;
+							t.confirmed_height = Some(o.1);
 							t.amount_credited = output.value;
 							t.amount_debited = 0;
 							t.num_outputs = 1;
@@ -578,6 +579,8 @@ where
 								}
 								t.update_confirmation_ts();
 								t.confirmed = true;
+								t.confirmed_height = Some(o.1);
+								t.last_known_kernel_height = None;
 								batch.save_tx_log_entry(t, parent_key_id)?;
 							} else {
 								if let Some(tx_id) = output.tx_log_entry {
@@ -624,6 +627,8 @@ where
 					(now - t).to_std().ok()
 				});
 				tx.confirmed = false;
+				tx.confirmed_height = None;
+				tx.last_known_kernel_height = None;
 				txs_to_save.push(tx);
 			}
 		}

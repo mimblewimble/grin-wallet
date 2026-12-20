@@ -231,6 +231,7 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 		let tx = tx.unwrap();
 		assert!(!tx.confirmed);
 		assert!(tx.confirmation_ts.is_none());
+		assert!(tx.confirmed_height.is_none());
 		assert_eq!(tx.amount_debited - tx.amount_credited, fee + amount);
 		println!("tx: {:?}", tx);
 		assert_eq!(Some(fee.try_into().unwrap()), tx.fee);
@@ -246,6 +247,7 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 		let tx = tx.unwrap();
 		assert!(!tx.confirmed);
 		assert!(tx.confirmation_ts.is_none());
+		assert!(tx.confirmed_height.is_none());
 		assert_eq!(amount, tx.amount_credited);
 		assert_eq!(0, tx.amount_debited);
 		assert_eq!(None, tx.fee);
@@ -253,6 +255,7 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 
 	// post transaction
 	api1.post_tx(mask1, &slate, false)?;
+	let confirmed_height = chain.head().unwrap().height;
 
 	// Check wallet1 contents are as expected
 	{
@@ -286,6 +289,7 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 		let tx = tx.unwrap();
 		assert!(tx.confirmed);
 		assert!(tx.confirmation_ts.is_some());
+		assert_eq!(tx.confirmed_height, Some(confirmed_height));
 	}
 
 	// mine a few more blocks
@@ -319,6 +323,7 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 		let tx = tx.unwrap();
 		assert!(tx.confirmed);
 		assert!(tx.confirmation_ts.is_some());
+		assert_eq!(tx.confirmed_height, Some(confirmed_height));
 	}
 
 	// Estimate fee and locked amount for a transaction
@@ -610,7 +615,7 @@ fn tx_rollback(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	// few values to keep things shorter
 	let reward = core::consensus::REWARD;
 	let cm = global::coinbase_maturity(); // assume all testing precedes soft fork height
-										  // mine a few blocks
+	// mine a few blocks
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 5, false);
 
 	let amount = 30_000_000_000;
