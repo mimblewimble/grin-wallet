@@ -17,7 +17,7 @@ path = "src/bin/grin-wallet.rs"
 
 [workspace]
 members = ["api", "config", "controller", "impls", "libwallet", "util"]
-exclude = ["integration"]
+exclude = ["integration", "grin"]
 
 [workspace.dependencies]
 grin_api = { path = "grin/api" }
@@ -26,6 +26,7 @@ grin_core = { path = "grin/core" }
 grin_keychain = { path = "grin/keychain" }
 grin_store = { path = "grin/store" }
 grin_util = { path = "grin/util" }
+grin_tor = { path = "grin/tor" }
 
 [dependencies]
 clap = { version = "2.33", features = ["yaml"] }
@@ -34,7 +35,7 @@ thiserror = "1"
 log = "0.4"
 linefeed = "0.6"
 semver = "1.0.28"
-rustyline = "9"
+rustyline = "10"
 lazy_static = "1"
 uuid = { version = "1.23.4", features = ["v4"] }
 
@@ -52,6 +53,7 @@ grin_util = { workspace = true }
 grin_api = { workspace = true }
 grin_config = { path = "grin/config" }
 grin_servers = { path = "grin/servers" }
+grin_tor = { workspace = true }
 
 ###### 
 

@@ -13,11 +13,8 @@
 // limitations under the License.
 
 //! JSON-RPC Stub generation for the Owner API
-use grin_wallet_libwallet::RetrieveTxQueryArgs;
-use libwallet::mwixnet::MwixnetReqCreationResult;
-use uuid::Uuid;
 
-use crate::config::{TorConfig, WalletConfig};
+use crate::config::{TorWalletConfig, WalletConfig};
 use crate::core::core::OutputFeatures;
 use crate::core::global;
 use crate::keychain::{Identifier, Keychain};
@@ -33,13 +30,18 @@ use crate::util::secp::key::{PublicKey, SecretKey};
 use crate::util::secp::pedersen::Commitment;
 use crate::util::{from_hex, static_secp_instance, Mutex, ZeroingString};
 use crate::{ECDHPubkey, Ed25519SecretKey, Owner, Token};
-use grin_wallet_util::OnionV3Address;
+
+use grin_tor::ov3::OnionV3Address;
+use grin_wallet_libwallet::RetrieveTxQueryArgs;
+use libwallet::mwixnet::MwixnetReqCreationResult;
 use libwallet::slatepack::SlatepackAddressIndex;
+
 use rand::thread_rng;
 use std::convert::TryFrom;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
 
 /// Public definition used to generate Owner jsonrpc api.
 /// Secure version containing wallet lifecycle functions. All calls to this API must be encrypted.
@@ -622,6 +624,56 @@ pub trait OwnerRpc {
 	```
 	*/
 	fn init_send_tx(&self, token: Token, args: InitTxArgs) -> Result<VersionedSlate, Error>;
+
+	/**
+	Networked version of [Owner::send_to_account](struct.Owner.html#method.send_to_account)
+
+	Receives and finalizes within this wallet, optionally posting to the node
+	The destination may be the source account and the active account stays unchanged
+
+	# Json rpc example
+
+	```
+	# if cfg!(windows) { return; }
+	# let dir = tempfile::tempdir().unwrap();
+	let request = serde_json::json!({
+		"jsonrpc": "2.0",
+		"method": "send_to_account",
+		"params": {
+			"token": "d202964900000000d302964900000000d402964900000000d502964900000000",
+			"args": {
+				"src_acct_name": "default",
+				"amount": "1000000000",
+				"minimum_confirmations": 1,
+				"max_outputs": 500,
+				"num_change_outputs": 1,
+				"selection_strategy_is_use_all": false
+			},
+			"dest_acct_name": "default",
+			"payment_proof": true,
+			"post_tx": true,
+			"fluff": false
+		},
+		"id": 1
+	});
+	# let response = grin_wallet_api::run_doctest_owner(
+	#     request, dir.path().to_str().unwrap(), 4, false, false, false, false,
+	# ).unwrap().unwrap();
+	# assert!(response["error"].is_null(), "{}", response);
+	# let slate = &response["result"]["Ok"];
+	# assert_eq!(slate["sta"], "S3", "{}", response);
+	# assert!(slate["proof"]["rsig"].is_string());
+	```
+	*/
+	fn send_to_account(
+		&self,
+		token: Token,
+		args: InitTxArgs,
+		dest_acct_name: String,
+		payment_proof: bool,
+		post_tx: bool,
+		fluff: bool,
+	) -> Result<VersionedSlate, Error>;
 
 	/**
 	;Networked version of [Owner::issue_invoice_tx](struct.Owner.html#method.issue_invoice_tx).
@@ -1405,7 +1457,7 @@ pub trait OwnerRpc {
 		chain_type: global::ChainTypes,
 		wallet_config: Option<WalletConfig>,
 		logging_config: Option<LoggingConfig>,
-		tor_config: Option<TorConfig>,
+		tor_config: Option<TorWalletConfig>,
 	) -> Result<(), Error>;
 
 	/**
@@ -2016,7 +2068,7 @@ pub trait OwnerRpc {
 	# , 0, false, false, false, false);
 	```
 	*/
-	fn set_tor_config(&self, tor_config: Option<TorConfig>) -> Result<(), Error>;
+	fn set_tor_config(&self, tor_config: Option<TorWalletConfig>) -> Result<(), Error>;
 
 	/**
 	Networked version of [Owner::build_output](struct.Owner.html#method.build_output).
@@ -2233,6 +2285,27 @@ where
 		VersionedSlate::into_version(slate, version)
 	}
 
+	fn send_to_account(
+		&self,
+		token: Token,
+		args: InitTxArgs,
+		dest_acct_name: String,
+		payment_proof: bool,
+		post_tx: bool,
+		fluff: bool,
+	) -> Result<VersionedSlate, Error> {
+		let slate = Owner::send_to_account(
+			self,
+			token.keychain_mask.as_ref(),
+			args,
+			&dest_acct_name,
+			payment_proof,
+			post_tx,
+			fluff,
+		)?;
+		VersionedSlate::into_version(slate, SlateVersion::V4)
+	}
+
 	fn issue_invoice_tx(
 		&self,
 		token: Token,
@@ -2372,7 +2445,7 @@ where
 		chain_type: global::ChainTypes,
 		wallet_config: Option<WalletConfig>,
 		logging_config: Option<LoggingConfig>,
-		tor_config: Option<TorConfig>,
+		tor_config: Option<TorWalletConfig>,
 	) -> Result<(), Error> {
 		Owner::create_config(self, &chain_type, wallet_config, logging_config, tor_config)
 	}
@@ -2518,7 +2591,7 @@ where
 		Owner::verify_payment_proof(self, token.keychain_mask.as_ref(), &proof)
 	}
 
-	fn set_tor_config(&self, tor_config: Option<TorConfig>) -> Result<(), Error> {
+	fn set_tor_config(&self, tor_config: Option<TorWalletConfig>) -> Result<(), Error> {
 		Owner::set_tor_config(self, tor_config)?;
 		Ok(())
 	}

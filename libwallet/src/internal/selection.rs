@@ -15,10 +15,8 @@
 //! Selection of inputs for building transactions
 
 use crate::error::Error;
-use crate::internal::keys;
-use crate::slate::Slate;
+use crate::slate::{Slate, SlateState};
 use crate::types::*;
-use crate::util::OnionV3Address;
 use crate::{address, WalletBackend};
 use grin_core::core::amount_to_hr_string;
 use grin_core::core::Transaction;
@@ -29,9 +27,10 @@ use grin_core::libtx::{
 	tx_fee,
 };
 use grin_keychain::{Identifier, Keychain};
+use grin_tor::ov3::OnionV3Address;
 use grin_util::secp::key::SecretKey;
 use grin_util::secp::pedersen;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::TryInto;
 
 /// Initialize a transaction on the sender side, returns a corresponding
@@ -124,25 +123,53 @@ pub fn lock_tx_context<C, K>(
 	current_height: u64,
 	context: &Context,
 	excess_override: Option<pedersen::Commitment>,
+	late_lock: bool,
 ) -> Result<(), Error>
 where
 	C: NodeClient,
 	K: Keychain,
 {
-	let mut output_commits: HashMap<Identifier, (Option<String>, u64)> = HashMap::new();
-	// Store cached commits before locking wallet
-	let mut total_change = 0;
-	for (id, _, change_amount) in &context.get_outputs() {
-		output_commits.insert(
-			id.clone(),
-			(
-				wallet.calc_commit_for_cache(keychain_mask, *change_amount, id)?,
-				*change_amount,
-			),
-		);
-		total_change += change_amount;
+	let mut received = Vec::new();
+	for entry in wallet.tx_log_iter()? {
+		let entry = entry?;
+		if entry.tx_slate_id != Some(slate.id) {
+			continue;
+		}
+		if entry.tx_type.is_cancelled() {
+			return Err(Error::TransactionWasCancelled(slate.id.to_string()));
+		}
+		if entry.parent_key_id == context.parent_key_id && entry.tx_type == TxLogEntryType::TxSent {
+			return Err(Error::TransactionAlreadyReceived(slate.id.to_string()));
+		}
+		if entry.tx_type == TxLogEntryType::TxReceived {
+			received.push(entry);
+		}
 	}
-
+	if slate.state == SlateState::Standard2 && context.ttl_cutoff_height.is_none() {
+		return Err(Error::Compatibility(
+			"Lock the original slate or restart this legacy send".into(),
+		));
+	}
+	let received_outputs: Vec<_> = wallet
+		.iter()?
+		.filter(|output| {
+			received
+				.iter()
+				.any(|t| output.root_key_id == t.parent_key_id && output.tx_log_entry == Some(t.id))
+		})
+		.map(|output| output.key_id)
+		.collect();
+	let mut change_outputs = Vec::new();
+	// Prepare change before opening the batch
+	let mut total_change = 0;
+	for (id, _, amount) in context.get_outputs() {
+		if received_outputs.contains(&id) {
+			continue;
+		}
+		let commit = wallet.calc_commit_for_cache(keychain_mask, amount, &id)?;
+		change_outputs.push((id, commit, amount));
+		total_change += amount;
+	}
 	debug!("Change amount is: {}", total_change);
 
 	let keychain = wallet.keychain(keychain_mask)?;
@@ -160,10 +187,7 @@ where
 		let filename = format!("{}.grintx", slate_id);
 		t.stored_tx = Some(filename);
 		t.fee = context.fee;
-		t.ttl_cutoff_height = match slate.ttl_cutoff_height {
-			0 => None,
-			n => Some(n),
-		};
+		t.ttl_cutoff_height = context.auto_cancel_height(slate, None);
 
 		if let Ok(e) = slate.calc_excess(keychain.secp()) {
 			t.kernel_excess = Some(e)
@@ -211,9 +235,8 @@ where
 		t.address_index = context.payment_proof_derivation_index;
 
 		// write the output representing our change
-		for (id, _, _) in &context.get_outputs() {
+		for (id, commit, change_amount) in change_outputs {
 			t.num_outputs += 1;
-			let (commit, change_amount) = output_commits.get(id).unwrap().clone();
 			t.amount_credited += change_amount;
 			batch.save(OutputData {
 				root_key_id: parent_key_id.clone(),
@@ -228,6 +251,9 @@ where
 				is_coinbase: false,
 				tx_log_entry: Some(log_id),
 			})?;
+		}
+		if late_lock {
+			batch.save_private_context(slate_id.as_bytes(), context)?;
 		}
 		batch.save_tx_log_entry(t.clone(), &parent_key_id)?;
 		batch.commit()?;
@@ -250,14 +276,14 @@ pub fn build_recipient_output<C, K>(
 	current_height: u64,
 	parent_key_id: Identifier,
 	use_test_rng: bool,
-	is_initiator: bool,
+	log_cutoff: Option<u64>,
 ) -> Result<(Identifier, Context, TxLogEntry), Error>
 where
 	C: NodeClient,
 	K: Keychain,
 {
 	// Create a potential output for this transaction
-	let key_id = keys::next_available_key(wallet, keychain_mask).unwrap();
+	let key_id = wallet.next_child_for(keychain_mask, &parent_key_id)?;
 	let keychain = wallet.keychain(keychain_mask)?;
 	let key_id_inner = key_id.clone();
 	let amount = slate.amount;
@@ -271,6 +297,7 @@ where
 	)?;
 
 	// Add blinding sum to our context
+	let is_initiator = slate.state == SlateState::Invoice1;
 	let mut context = Context::new(keychain.secp(), &parent_key_id, use_test_rng, is_initiator);
 
 	context.add_output(&key_id, &None, amount);
@@ -284,10 +311,7 @@ where
 	t.tx_slate_state = Some(slate.state.clone());
 	t.amount_credited = amount;
 	t.num_outputs = 1;
-	t.ttl_cutoff_height = match slate.ttl_cutoff_height {
-		0 => None,
-		n => Some(n),
-	};
+	t.ttl_cutoff_height = log_cutoff;
 	// when invoicing, this will be invalid
 	if let Ok(e) = slate.calc_excess(keychain.secp()) {
 		t.kernel_excess = Some(e)
@@ -363,6 +387,7 @@ where
 		fee,
 		change_outputs,
 		include_inputs_in_sum,
+		parent_key_id,
 	)?;
 
 	Ok((parts, coins, change_amounts_derivations, fee))
@@ -561,17 +586,47 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
+	// Self-sends share a slate ID across accounts
+	let mut slates = HashMap::new();
+	let mut blocked = HashSet::new();
+	if minimum_confirmations == 0 {
+		for entry in wallet.tx_log_iter()? {
+			let entry = entry?;
+			let Some(id) = entry.tx_slate_id else {
+				continue;
+			};
+			if entry.tx_type.is_cancelled() {
+				blocked.insert(id);
+			}
+			if entry.parent_key_id != *parent_key_id || entry.confirmed {
+				continue;
+			}
+			slates.insert(entry.id, id);
+			if !matches!(
+				entry.tx_slate_state,
+				Some(SlateState::Standard3 | SlateState::Invoice3)
+			) && wallet.has_context(&id)?
+			{
+				blocked.insert(id);
+			}
+		}
+	}
 	Ok(wallet
 		.iter()?
 		.filter(|output| {
 			output.root_key_id == *parent_key_id
 				&& output.eligible_to_spend(current_height, minimum_confirmations)
+				&& !(output.status == OutputStatus::Unconfirmed
+					&& output
+						.tx_log_entry
+						.and_then(|id| slates.get(&id))
+						.is_some_and(|id| blocked.contains(id)))
 		})
 		.collect())
 }
 
 /// Selects inputs and change for a transaction
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn inputs_and_change<C, K, B>(
 	coins: &[OutputData],
 	wallet: &mut WalletBackend<C, K>,
@@ -580,6 +635,7 @@ pub fn inputs_and_change<C, K, B>(
 	fee: u64,
 	num_change_outputs: usize,
 	include_inputs_in_sum: bool,
+	parent_key_id: &Identifier,
 ) -> Result<
 	(
 		Vec<Box<build::Append<K, B>>>,
@@ -634,7 +690,7 @@ where
 				part_change
 			};
 
-			let change_key = wallet.next_child(keychain_mask)?;
+			let change_key = wallet.next_child_for(keychain_mask, parent_key_id)?;
 
 			change_amounts_derivations.push((change_amount, change_key.clone(), None));
 			parts.push(build::output(change_amount, change_key));

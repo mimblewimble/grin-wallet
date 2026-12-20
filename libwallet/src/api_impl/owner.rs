@@ -19,8 +19,9 @@ use crate::api_impl::owner_updater::StatusMessage;
 use crate::internal::{keys, scan, selection, tx, updater};
 use crate::slate::{PaymentInfo, Slate, SlateState};
 use crate::slatepack::SlatepackAddressIndex;
-use crate::types::{AcctPathMapping, NodeClient, OutputData, OutputStatus, TxLogEntry, WalletInfo};
-use crate::util::OnionV3Address;
+use crate::types::{
+	AcctPathMapping, Context, NodeClient, OutputData, OutputStatus, TxLogEntry, WalletInfo,
+};
 use crate::{
 	address,
 	mwixnet::{
@@ -46,6 +47,7 @@ use grin_wallet_util::byte_ser;
 use ed25519_dalek::SigningKey as DalekSecretKey;
 use ed25519_dalek::Verifier;
 use ed25519_dalek::VerifyingKey as DalekPublicKey;
+use grin_tor::ov3::OnionV3Address;
 use std::cmp;
 use std::convert::{TryFrom, TryInto};
 use std::sync::mpsc::Sender;
@@ -341,9 +343,7 @@ where
 										|| tx.tx_type == TxLogEntryType::TxSent
 										|| tx.tx_type == TxLogEntryType::TxReverted)
 							} else {
-								tx.confirmed
-									&& tx.tx_type != TxLogEntryType::TxReceivedCancelled
-									&& tx.tx_type != TxLogEntryType::TxSentCancelled
+								tx.confirmed || tx.tx_type.is_cancelled()
 							};
 							tx_type && tx.parent_key_id == w.parent_key_id()
 						})
@@ -374,18 +374,13 @@ where
 								}
 								let mut indexes: Vec<SlatepackAddressIndex> = {
 									wallet_lock!(wallet_inst, w);
+									let parent = w.parent_key_id();
 									w.private_context_iter()?
 										.flatten()
-										.filter(|c| {
-											let index =
-												if let Some(i) = c.payment_proof_derivation_index {
-													!secret_indices.contains(&i)
-												} else {
-													false
-												};
-											c.parent_key_id == w.parent_key_id() && index
-										})
-										.map(|c| c.payment_proof_derivation_index.unwrap())
+										.filter(|c| c.parent_key_id == parent)
+										.filter_map(|c| c.payment_proof_derivation_index)
+										.chain(w.expired_slatepack_indices()?)
+										.filter(|i| !secret_indices.contains(i))
 										.collect()
 								};
 								indexes.sort_unstable();
@@ -596,7 +591,7 @@ where
 	} else {
 		false
 	};
-	let txs = retrieve_txs(
+	let mut txs = retrieve_txs(
 		wallet_inst.clone(),
 		keychain_mask,
 		status_send_channel,
@@ -605,6 +600,21 @@ where
 		tx_slate_id,
 		None,
 	)?;
+	if tx_id.is_none()
+		&& txs.1.len() == 2
+		&& txs
+			.1
+			.iter()
+			.filter(|t| t.tx_type == TxLogEntryType::TxSent)
+			.count() == 1
+		&& txs
+			.1
+			.iter()
+			.filter(|t| t.tx_type == TxLogEntryType::TxReceived)
+			.count() == 1
+	{
+		txs.1.retain(|t| t.tx_type == TxLogEntryType::TxSent);
+	}
 	if txs.1.len() != 1 {
 		return Err(Error::PaymentProofRetrieval(
 			"Transaction doesn't exist".to_owned(),
@@ -782,6 +792,7 @@ where
 	{
 		let mut batch = w.batch(keychain_mask)?;
 		context.payment_proof_derivation_index = Some(address_index);
+		context.ttl_cutoff_height = Some(slate.ttl_cutoff_height);
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
@@ -833,7 +844,7 @@ where
 		&mut slate,
 		height,
 		&parent_key_id,
-		true,
+		None,
 		use_test_rng,
 	)?;
 
@@ -881,48 +892,38 @@ where
 		return Err(Error::InvalidAmount);
 	}
 
+	if slate.state != SlateState::Invoice1 {
+		return Err(Error::SlateState);
+	}
 	let mut ret_slate = slate.clone();
-	check_ttl(w, &ret_slate)?;
-	let parent_key_id = match args.src_acct_name {
-		Some(d) => {
-			let pm = w.get_acct_path(d)?;
-			match pm {
-				Some(p) => p.path,
-				None => w.parent_key_id(),
-			}
-		}
-		None => w.parent_key_id(),
-	};
+	let parent_key_id = w.parent_key_id_for(args.src_acct_name.as_deref())?;
 	// Don't do this multiple times
-	let tx = updater::retrieve_txs(
-		w,
-		None,
-		Some(ret_slate.id),
-		None,
-		Some(&parent_key_id),
-		use_test_rng,
-	)?;
+	let tx = updater::retrieve_txs(w, None, Some(ret_slate.id), None, None, false)?;
 	for t in &tx {
 		if t.tx_type == TxLogEntryType::TxSent {
 			return Err(Error::TransactionAlreadyReceived(ret_slate.id.to_string()));
 		}
-		if t.tx_type == TxLogEntryType::TxSentCancelled {
+		if t.tx_type.is_cancelled() {
 			return Err(Error::TransactionWasCancelled(ret_slate.id.to_string()));
+		}
+	}
+
+	let context_res = w.get_private_context(keychain_mask, slate.id.as_bytes());
+	if let Ok(context) = &context_res {
+		if !context.input_ids.is_empty() {
+			return Err(Error::TransactionAlreadyReceived(slate.id.to_string()));
 		}
 	}
 
 	let height = w.w2n_client().get_chain_tip()?.0;
 
-	// update ttl if desired
-	if let Some(b) = args.ttl_blocks {
-		ret_slate.ttl_cutoff_height = height + b;
-	}
+	let local_cutoff = args.ttl_blocks.map(|blocks| height.saturating_add(blocks));
+	let cutoff = Context::cutoff_height(local_cutoff, slate.ttl_cutoff_height).unwrap_or(0);
+	check_ttl_for_parent(w, &parent_key_id, cutoff, Some(height))?;
+	ret_slate.ttl_cutoff_height = cutoff;
 
 	// if this is compact mode, we need to create the transaction now
 	ret_slate.tx = Some(Slate::empty_transaction());
-
-	// if self sending, make sure to store 'initiator' keys
-	let context_res = w.get_private_context(keychain_mask, slate.id.as_bytes());
 
 	let mut context = tx::add_inputs_to_slate(
 		w,
@@ -961,16 +962,11 @@ where
 	// if self-sending, merge contexts
 	if let Ok(c) = context_res {
 		context.payment_proof_derivation_index = c.payment_proof_derivation_index;
-		context.initial_sec_key = c.initial_sec_key;
-		context.initial_sec_nonce = c.initial_sec_nonce;
-		context.fee = c.fee;
+		context.initial_sec_key = c.initial_sec_key.clone();
+		context.initial_sec_nonce = c.initial_sec_nonce.clone();
 		context.amount = c.amount;
-		for o in c.output_ids.iter() {
-			context.output_ids.push(o.clone());
-		}
-		for i in c.input_ids.iter() {
-			context.input_ids.push(i.clone());
-		}
+		context.output_ids.extend(c.output_ids);
+		context.input_ids.extend(c.input_ids);
 	}
 
 	selection::repopulate_tx(w, keychain_mask, &mut ret_slate, &context, false)?;
@@ -979,6 +975,7 @@ where
 	// receive the transaction back
 	{
 		let mut batch = w.batch(keychain_mask)?;
+		context.ttl_cutoff_height = Some(local_cutoff.unwrap_or(0));
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
@@ -1002,25 +999,46 @@ where
 	K: Keychain,
 {
 	let context = w.get_private_context(keychain_mask, slate.id.as_bytes())?;
+	lock_outputs(w, keychain_mask, slate, &context, false)
+}
+
+pub(super) fn lock_outputs<C: NodeClient, K: Keychain>(
+	w: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	slate: &Slate,
+	context: &Context,
+	late_lock: bool,
+) -> Result<(), Error> {
 	if slate.state == SlateState::Invoice2 && context.input_ids.is_empty() {
 		return Err(Error::SlateState);
 	}
-	let mut excess_override = None;
+	let mut excess = None;
 
 	let mut sl = slate.clone();
 
 	if sl.tx.is_none() {
 		sl.tx = Some(Slate::empty_transaction());
-		selection::repopulate_tx(w, keychain_mask, &mut sl, &context, true)?;
+		selection::repopulate_tx(w, keychain_mask, &mut sl, context, true)?;
 	}
 
 	if slate.participant_data.len() == 1 {
 		// purely for invoice workflow, payer needs the excess back temporarily for storage
-		excess_override = context.calculated_excess;
+		excess = context.calculated_excess;
 	}
 
 	let height = w.w2n_client().get_chain_tip()?.0;
-	selection::lock_tx_context(w, keychain_mask, &sl, height, &context, excess_override)
+	let cutoff =
+		Context::cutoff_height(context.ttl_cutoff_height, sl.ttl_cutoff_height).unwrap_or(0);
+	if let Err(err) = check_ttl_for_parent(w, &context.parent_key_id, cutoff, Some(height)) {
+		if matches!(err, Error::TransactionExpired)
+			&& sl.state == SlateState::Invoice2
+			&& context.calculated_excess.is_some()
+		{
+			w.delete_unlogged_context(sl.id, context)?;
+		}
+		return Err(err);
+	}
+	selection::lock_tx_context(w, keychain_mask, &sl, height, context, excess, late_lock)
 }
 
 /// Finalize slate
@@ -1058,12 +1076,31 @@ where
 			false,
 		)? {
 		return Err(Error::TransactionCancellationError(
-			"Can't contact running Grin node. Not Cancelling.",
+			"Can't contact running Grin node. Not Cancelling.".to_string(),
 		));
 	}
 	wallet_lock!(wallet_inst, w);
 	let parent_key_id = w.parent_key_id();
 	tx::cancel_tx(w, keychain_mask, &parent_key_id, tx_id, tx_slate_id)
+}
+
+/// Cancel an unfinished send in its source account
+pub fn cancel_failed_send<'a, L, C, K>(
+	wallet_inst: crate::WalletHandle<'a, L, C, K>,
+	keychain_mask: Option<&SecretKey>,
+	slate_id: Uuid,
+) -> Result<(), Error>
+where
+	L: WalletLCProvider<'a, C, K>,
+	C: NodeClient + 'a,
+	K: Keychain + 'a,
+{
+	wallet_lock!(wallet_inst, w);
+	let entry = tx::find_tx(w, slate_id, None, TxLogEntryType::TxSent)?;
+	if entry.tx_slate_state != Some(SlateState::Standard1) {
+		return Err(Error::TransactionNotCancellable(slate_id.to_string()));
+	}
+	tx::cancel_tx(w, keychain_mask, &entry.parent_key_id, None, Some(slate_id))
 }
 
 /// get stored tx
@@ -1079,7 +1116,7 @@ where
 {
 	let mut uuid = None;
 	if let Some(i) = tx_id {
-		let tx = w.tx_log_iter()?.flatten().find(|t| t.id == i);
+		let tx = w.tx_by_id(i)?;
 		if let Some(t) = tx {
 			uuid = t.tx_slate_id;
 		}
@@ -1183,6 +1220,13 @@ where
 	C: NodeClient + 'a,
 	K: Keychain + 'a,
 {
+	{
+		wallet_lock!(wallet_inst, w);
+		match w.repair_tx_log(keychain_mask) {
+			Ok(_) => {}
+			Err(e) => warn!("Can not repair txs: {}", e),
+		}
+	}
 	update_outputs(wallet_inst.clone(), keychain_mask, true)?;
 	let tip = {
 		wallet_lock!(wallet_inst, w);
@@ -1215,6 +1259,9 @@ where
 
 		wallet_lock!(wallet_inst, w);
 		let mut batch = w.batch(keychain_mask)?;
+		if !info.hash.is_empty() {
+			batch.delete_expired_private_contexts(info.height)?;
+		}
 		batch.save_last_scanned_block(info)?;
 		batch.commit()?;
 	}
@@ -1385,6 +1432,9 @@ where
 
 		wallet_lock!(wallet_inst, w);
 		let mut batch = w.batch(keychain_mask)?;
+		if !info.hash.is_empty() {
+			batch.delete_expired_private_contexts(info.height)?;
+		}
 		batch.save_last_scanned_block(info)?;
 		// init considered complete after first successful update
 		batch.save_init_status(WalletInitStatus::InitComplete)?;
@@ -1392,12 +1442,19 @@ where
 	}
 
 	// Step 5: Cancel any transactions with an expired TTL
+	let mut cancelled = Vec::new();
 	for tx in txs {
+		if tx.confirmed || tx.tx_slate_id.is_some_and(|id| cancelled.contains(&id)) {
+			continue;
+		}
 		if let Some(e) = tx.ttl_cutoff_height {
 			if tip.0 >= e {
 				wallet_lock!(wallet_inst, w);
 				let parent_key_id = w.parent_key_id();
 				tx::cancel_tx(w, keychain_mask, &parent_key_id, Some(tx.id), None)?;
+				if let Some(id) = tx.tx_slate_id {
+					cancelled.push(id);
+				}
 			}
 		}
 	}
@@ -1411,12 +1468,37 @@ where
 	C: NodeClient,
 	K: Keychain,
 {
-	// Refuse if TTL is expired
-	let last_confirmed_height = w.last_confirmed_height()?;
-	if slate.ttl_cutoff_height != 0 && last_confirmed_height >= slate.ttl_cutoff_height {
+	let parent = w.parent_key_id();
+	check_ttl_for_parent(w, &parent, slate.ttl_cutoff_height, None).map(|_| ())
+}
+
+// Receive uses the account height without contacting the node
+pub(super) fn check_ttl_for_parent<C, K>(
+	w: &mut WalletBackend<C, K>,
+	parent: &Identifier,
+	cutoff: u64,
+	tip: Option<u64>,
+) -> Result<u64, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	if let Some(height) = tip {
+		if cutoff == 0 {
+			return Ok(height);
+		}
+		if height >= cutoff {
+			return Err(Error::TransactionExpired);
+		}
+	}
+	let height = w.last_confirmed_height_for_parent(parent)?;
+	if cutoff != 0
+		&& (height >= cutoff
+			|| (*parent != w.parent_key_id() && w.last_confirmed_height()? >= cutoff))
+	{
 		return Err(Error::TransactionExpired);
 	}
-	Ok(())
+	Ok(tip.unwrap_or(height))
 }
 
 /// Verify/validate arbitrary payment proof
@@ -1434,11 +1516,11 @@ where
 	let sender_pubkey = proof.sender_address.pub_key;
 	let msg = tx::payment_proof_message(proof.amount, &proof.excess, sender_pubkey)?;
 
-	let (mut client, parent_key_id, keychain) = {
+	let (mut client, accounts, keychain) = {
 		wallet_lock!(wallet_inst, w);
 		(
 			w.w2n_client().clone(),
-			w.parent_key_id(),
+			w.acct_path_iter()?.collect::<Vec<_>>(),
 			w.keychain(keychain_mask)?,
 		)
 	};
@@ -1473,24 +1555,31 @@ where
 		return Err(Error::PaymentProof("Invalid sender signature".to_owned()));
 	};
 
-	// for now, simple test whether one of the addresses belongs to this wallet
-	let sec_key =
-		address::address_from_derivation_path(&keychain, &parent_key_id, SlatepackAddressIndex(0))?;
-	let d_skey = DalekSecretKey::from_bytes(&sec_key.0);
-	let possible_receiver_key: DalekPublicKey = (&d_skey).into();
+	let mut sender_mine = false;
+	let mut recipient_mine = false;
 
-	let sec_key = address::address_from_derivation_path(
-		&keychain,
-		&parent_key_id,
-		proof
-			.sender_address_path
-			.unwrap_or(SlatepackAddressIndex(0)),
-	)?;
-	let d_skey = DalekSecretKey::from_bytes(&sec_key.0);
-	let possible_sender_key: DalekPublicKey = (&d_skey).into();
+	for account in accounts {
+		let sec_key = address::address_from_derivation_path(
+			&keychain,
+			&account.path,
+			SlatepackAddressIndex(0),
+		)?;
+		let d_skey = DalekSecretKey::from_bytes(&sec_key.0);
+		let possible_receiver_key: DalekPublicKey = (&d_skey).into();
 
-	let sender_mine = possible_sender_key == sender_pubkey;
-	let recipient_mine = possible_receiver_key == recipient_pubkey;
+		let sec_key = address::address_from_derivation_path(
+			&keychain,
+			&account.path,
+			proof
+				.sender_address_path
+				.unwrap_or(SlatepackAddressIndex(0)),
+		)?;
+		let d_skey = DalekSecretKey::from_bytes(&sec_key.0);
+		let possible_sender_key: DalekPublicKey = (&d_skey).into();
+
+		sender_mine |= possible_sender_key == sender_pubkey;
+		recipient_mine |= possible_receiver_key == recipient_pubkey;
+	}
 
 	Ok((sender_mine, recipient_mine))
 }

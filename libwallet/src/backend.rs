@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use byteorder::{BigEndian, WriteBytesExt};
+use std::collections::HashMap;
 use std::fs;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -344,6 +345,16 @@ where
 		self.active_account.path.clone()
 	}
 
+	/// Resolve an account name, falling back to the active account if absent or unknown
+	pub fn parent_key_id_for(&mut self, name: Option<&str>) -> Result<Identifier, Error> {
+		Ok(name
+			.map(|name| self.get_acct_path(name.to_owned()))
+			.transpose()?
+			.flatten()
+			.map(|account| account.path)
+			.unwrap_or_else(|| self.parent_key_id()))
+	}
+
 	/// Get output data by id.
 	pub fn get(&self, id: &Identifier, mmr_index: &Option<u64>) -> Result<OutputData, Error> {
 		let key = match mmr_index {
@@ -354,6 +365,11 @@ where
 			format!("Key Id: {}", id)
 		})
 		.map_err(|e| e.into())
+	}
+
+	/// Get output data by id without MMR index.
+	pub(crate) fn get_unindexed(&self, id: &Identifier) -> Result<Option<OutputData>, Error> {
+		Ok(self.db.get_ser(Some(OUTPUT_PREFIX), &id.to_bytes(), None)?)
 	}
 
 	/// Iterate over all output data stored by the backend.
@@ -382,6 +398,13 @@ where
 			.flatten()
 			.find(|tx| tx.parent_key_id == *parent_id && tx.tx_slate_id == Some(*id));
 		Ok(tx)
+	}
+
+	pub(crate) fn tx_by_id(&self, id: u32) -> Result<Option<TxLogEntry>, Error> {
+		let key = to_key_u64(self.active_account.path.to_bytes(), id as u64);
+		self.db
+			.get_ser(Some(TX_LOG_ENTRY_PREFIX), &key, None)
+			.map_err(From::from)
 	}
 
 	/// Iterate over all tx log data stored by the backend.
@@ -432,6 +455,24 @@ where
 		Ok(SlatepackAddressIndex(index))
 	}
 
+	// Skip the account counter key
+	pub(crate) fn expired_slatepack_indices(
+		&mut self,
+	) -> Result<Vec<SlatepackAddressIndex>, Error> {
+		let parent = self.parent_key_id().to_bytes();
+		let mut indices = Vec::new();
+		for item in self.db.iter(Some(TX_ADDRESS_INDEX_PREFIX), |key, _| {
+			Ok(key
+				.strip_prefix(&parent[..])
+				.and_then(|bytes| bytes.try_into().ok()))
+		})? {
+			if let Some(bytes) = item? {
+				indices.push(SlatepackAddressIndex(u32::from_be_bytes(bytes)));
+			}
+		}
+		Ok(indices)
+	}
+
 	/// Iterator over private tx contexts.
 	pub fn private_context_iter(
 		&self,
@@ -446,6 +487,88 @@ where
 				)
 				.map_err(From::from)
 			})
+			.map_err(From::from)
+	}
+
+	pub(crate) fn repair_tx_log(&mut self, keychain_mask: Option<&SecretKey>) -> Result<(), Error> {
+		// Validate the mask before repairing misplaced history entries
+		self.keychain(keychain_mask)?;
+		let version = self.db.protocol_version();
+		let entries = self
+			.db
+			.iter(Some(TX_LOG_ENTRY_PREFIX), move |key, mut value| {
+				let tx: TxLogEntry =
+					ser::deserialize(&mut value, version, ser::DeserializationMode::default())?;
+				Ok((key.to_vec(), tx))
+			})?
+			.collect::<Result<Vec<_>, grin_store::Error>>()?;
+		let accounts: Vec<_> = self.acct_path_iter()?.collect();
+		let outputs: Vec<_> = self.iter()?.collect();
+		let mut duplicates = Vec::new();
+		for (key, tx) in &entries {
+			let canonical = to_key_u64(tx.parent_key_id.to_bytes(), tx.id as u64);
+			if *key == canonical {
+				continue;
+			}
+			let original = entries
+				.iter()
+				.find(|(key, _)| *key == canonical)
+				.map(|(_, tx)| tx);
+			let parent = accounts
+				.iter()
+				.find(|a| to_key_u64(a.path.to_bytes(), tx.id as u64) == *key);
+			let copied = original.is_some_and(|original| {
+				tx.tx_slate_id.is_some()
+					&& original.id == tx.id
+					&& original.tx_slate_id == tx.tx_slate_id
+					&& original.tx_type == tx.tx_type
+					&& original.parent_key_id == tx.parent_key_id
+					&& original.amount_debited == tx.amount_debited
+					&& original.amount_credited == tx.amount_credited
+					&& original.num_inputs == tx.num_inputs
+					&& original.num_outputs == tx.num_outputs
+					&& original.fee == tx.fee
+			});
+			let unused = parent.is_some_and(|parent| {
+				!outputs
+					.iter()
+					.any(|o| o.root_key_id == parent.path && o.tx_log_entry == Some(tx.id))
+			});
+			if !copied || !unused {
+				warn!("Transaction history is ambiguous; skipping duplicate cleanup");
+				return Ok(());
+			}
+			duplicates.push(key);
+		}
+		if !duplicates.is_empty() {
+			let mut batch = self.db.batch()?;
+			for key in duplicates {
+				batch.delete(Some(TX_LOG_ENTRY_PREFIX), key)?;
+			}
+			batch.commit()?;
+		}
+		Ok(())
+	}
+
+	pub(crate) fn delete_unlogged_context(
+		&mut self,
+		id: Uuid,
+		context: &Context,
+	) -> Result<(), Error> {
+		let mut batch = self.batch_no_mask()?;
+		let key = to_key_u64(id.as_bytes(), 0);
+		let index = context.payment_proof_derivation_index;
+		let candidate = (key, context.parent_key_id.clone(), index);
+		batch.delete_unlogged_contexts(HashMap::from([(id, candidate)]))?;
+		batch.commit()
+	}
+
+	pub(crate) fn has_context(&self, slate_id: &Uuid) -> Result<bool, Error> {
+		self.db
+			.exists(
+				Some(PRIVATE_TX_CONTEXT_PREFIX),
+				&to_key_u64(slate_id.as_bytes(), 0),
+			)
 			.map_err(From::from)
 	}
 
@@ -503,12 +626,24 @@ where
 		let path = Path::new(&self.data_file_dir)
 			.join(TX_SAVE_DIR)
 			.join(filename);
-		let path_buf = Path::new(&path).to_path_buf();
-		let mut stored_tx = File::create(path_buf)?;
-		let tx_hex = ser::ser_vec(tx, ser::ProtocolVersion(1)).unwrap().to_hex();
-		stored_tx.write_all(tx_hex.as_bytes())?;
-		stored_tx.sync_all()?;
-		Ok(())
+		let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+		let result = (|| -> Result<(), Error> {
+			let tx_hex = ser::ser_vec(tx, ser::ProtocolVersion(1))
+				.map_err(|e| Error::Backend(e.to_string()))?
+				.to_hex();
+			let mut stored_tx = fs::OpenOptions::new()
+				.write(true)
+				.create_new(true)
+				.open(&tmp)?;
+			stored_tx.write_all(tx_hex.as_bytes())?;
+			stored_tx.sync_all()?;
+			fs::rename(&tmp, &path)?;
+			Ok(())
+		})();
+		if result.is_err() {
+			let _ = fs::remove_file(tmp);
+		}
+		result
 	}
 
 	/// Retrieves a stored transaction.
@@ -565,7 +700,14 @@ where
 
 	/// Next child ID when we want to create a new output, based on current parent.
 	pub fn next_child(&mut self, keychain_mask: Option<&SecretKey>) -> Result<Identifier, Error> {
-		let parent_key_id = self.active_account.path.clone();
+		self.next_child_for(keychain_mask, &self.active_account.path.clone())
+	}
+
+	pub(crate) fn next_child_for(
+		&mut self,
+		keychain_mask: Option<&SecretKey>,
+		parent_key_id: &Identifier,
+	) -> Result<Identifier, Error> {
 		let mut deriv_idx = {
 			let batch = self.db.batch()?;
 			batch
@@ -577,7 +719,7 @@ where
 		return_path.path[return_path.depth as usize - 1] = ChildNumber::from(deriv_idx);
 		deriv_idx += 1;
 		let mut batch = self.batch(keychain_mask)?;
-		batch.save_child_index(&parent_key_id, deriv_idx)?;
+		batch.save_child_index(parent_key_id, deriv_idx)?;
 		batch.commit()?;
 		Ok(Identifier::from_path(&return_path))
 	}
@@ -632,6 +774,8 @@ where
 	}
 }
 
+type ContextCleanup = HashMap<Uuid, (Vec<u8>, Identifier, Option<SlatepackAddressIndex>)>;
+
 /// An atomic batch in which all changes can be committed all at once or
 /// discarded on error.
 pub struct WalletBatch<'a, K>
@@ -643,7 +787,6 @@ where
 	keychain: Option<K>,
 }
 
-#[allow(missing_docs)]
 impl<'a, K> WalletBatch<'a, K>
 where
 	K: Keychain,
@@ -673,6 +816,11 @@ where
 			format!("Key ID: {}", id)
 		})
 		.map_err(|e| e.into())
+	}
+
+	/// Get output data by id without MMR index.
+	pub(crate) fn get_unindexed(&self, id: &Identifier) -> Result<Option<OutputData>, Error> {
+		Ok(self.db.get_ser(Some(OUTPUT_PREFIX), &id.to_bytes(), None)?)
 	}
 
 	/// Iterate over all output data stored by the backend.
@@ -850,6 +998,107 @@ where
 			.map_err(|e| e.into())
 	}
 
+	pub(crate) fn cancel_received_context(
+		&mut self,
+		id: Uuid,
+		entries: &[TxLogEntry],
+	) -> Result<(), Error> {
+		let key = to_key_u64(id.as_bytes(), 0);
+		let ctx = match self
+			.db
+			.get_ser::<Context>(Some(PRIVATE_TX_CONTEXT_PREFIX), &key, None)
+		{
+			Ok(Some(ctx)) => ctx,
+			Ok(None) => return Ok(()),
+			Err(grin_store::Error::SerErr(err)) => {
+				warn!("Keeping unreadable private transaction context {id}: {err}");
+				return Ok(());
+			}
+			Err(err) => return Err(err.into()),
+		};
+		let index = ctx.payment_proof_derivation_index;
+		if !entries
+			.iter()
+			.any(|tx| tx.parent_key_id == ctx.parent_key_id && tx.address_index == index)
+		{
+			self.save_slatepack_index(&ctx.parent_key_id, index)?;
+		}
+		self.delete_private_context(id.as_bytes())
+	}
+
+	fn save_slatepack_index(
+		&mut self,
+		parent: &Identifier,
+		index: Option<SlatepackAddressIndex>,
+	) -> Result<(), Error> {
+		if let Some(index) = index {
+			let mut address_key = parent.to_bytes().to_vec();
+			address_key.extend_from_slice(&index.value().to_be_bytes());
+			self.db
+				.put(Some(TX_ADDRESS_INDEX_PREFIX), &address_key, &[])?;
+		}
+		Ok(())
+	}
+
+	/// Delete expired contexts without a tx log
+	pub(crate) fn delete_expired_private_contexts(&mut self, height: u64) -> Result<(), Error> {
+		let version = self.db.protocol_version();
+		let mut expired = HashMap::new();
+		for item in self
+			.db
+			.iter(Some(PRIVATE_TX_CONTEXT_PREFIX), |key, mut bytes| {
+				let context: Result<Context, _> =
+					ser::deserialize(&mut bytes, version, ser::DeserializationMode::default());
+				Ok((key.to_vec(), context))
+			})? {
+			let (key, context) = item?;
+			let id = match uuid_from_context_key(&key) {
+				Some(id) => id,
+				None => {
+					warn!("Skipping invalid private transaction context key");
+					continue;
+				}
+			};
+			match context {
+				Ok(context)
+					if context
+						.ttl_cutoff_height
+						.is_some_and(|cutoff| cutoff != 0 && height >= cutoff) =>
+				{
+					let index = context.payment_proof_derivation_index;
+					expired.insert(id, (key, context.parent_key_id, index));
+				}
+				Err(err) => warn!("Skipping unreadable private transaction context {id}: {err}"),
+				_ => {}
+			}
+		}
+		self.delete_unlogged_contexts(expired)
+	}
+
+	// Unfinished self-sends need their context until cancellation
+	fn delete_unlogged_contexts(&mut self, mut candidates: ContextCleanup) -> Result<(), Error> {
+		if candidates.is_empty() {
+			return Ok(());
+		}
+		for entry in self.tx_log_iter()? {
+			let Ok(entry) = entry else {
+				warn!("Skipping context cleanup: unreadable transaction log entry");
+				return Ok(());
+			};
+			if let Some(id) = entry.tx_slate_id {
+				candidates.remove(&id);
+				if candidates.is_empty() {
+					return Ok(());
+				}
+			}
+		}
+		for (key, parent, index) in candidates.into_values() {
+			self.save_slatepack_index(&parent, index)?;
+			self.db.delete(Some(PRIVATE_TX_CONTEXT_PREFIX), &key)?;
+		}
+		Ok(())
+	}
+
 	/// Write the wallet data to backend file.
 	pub fn commit(self) -> Result<(), Error> {
 		self.db.commit()?;
@@ -862,4 +1111,46 @@ fn to_key_u64<K: AsRef<[u8]>>(k: K, val: u64) -> Vec<u8> {
 	let mut res = k.as_ref().to_vec();
 	res.write_u64::<BigEndian>(val).unwrap();
 	res
+}
+
+/// Read the slate ID from a context key
+fn uuid_from_context_key(key: &[u8]) -> Option<Uuid> {
+	Uuid::from_slice(key.get(..16)?).ok()
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+	use grin_core::global;
+
+	#[test]
+	fn cancel_keeps_unreadable_context() -> Result<(), Error> {
+		global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
+		let id = Uuid::new_v4();
+		let dir = std::env::temp_dir().join(id.to_string());
+		let path = dir.to_str().unwrap();
+		let store = Store::new(path, None, None, DB_PREFIXES.to_vec(), None, None)?;
+		let key = to_key_u64(id.as_bytes(), 0);
+		let prefix = Some(PRIVATE_TX_CONTEXT_PREFIX);
+		let mut batch = WalletBatch::<ExtKeychain> {
+			db: store.batch()?,
+			keychain: None,
+		};
+		batch.db.put(prefix, &key, &[0])?;
+		batch.cancel_received_context(id, &[])?;
+		batch.delete_expired_private_contexts(1)?;
+		batch.commit()?;
+		assert!(store.exists(prefix, &key)?);
+		drop(store);
+		fs::remove_dir_all(dir)?;
+		Ok(())
+	}
+
+	#[test]
+	fn extract_uuid_from_key() {
+		let original = Uuid::new_v4();
+		let key = to_key_u64(original.as_bytes(), 1);
+		let uuid = uuid_from_context_key(&key).unwrap();
+		assert_eq!(original, uuid);
+	}
 }
