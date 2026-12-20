@@ -28,7 +28,7 @@ use crate::libwallet::api_impl::{foreign, owner, owner_updater};
 use crate::libwallet::contract::types::{
 	ContractNewArgsAPI, ContractRevokeArgsAPI, ContractSetupArgsAPI, ContractView,
 };
-use crate::libwallet::mwixnet::{parse_mwixnet_response, MwixnetResponse, SwapReq};
+use crate::libwallet::mwixnet::{MwixnetResponse, SwapReq};
 use crate::libwallet::mwixnet::MwixnetClient;
 use crate::libwallet::mwixnet::MwixnetClientImpl;
 use crate::libwallet::mwixnet::{MixnetReqCreationParams, MwixnetReqCreationResult};

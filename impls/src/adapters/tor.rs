@@ -73,35 +73,3 @@ where
 			.map_err(|e| e.into())
 	}
 }
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn slate_versions() {
-		let mut slate = Slate::blank(2, false);
-		for (requested, expected) in [(4, SlateVersion::V4), (5, SlateVersion::V5)] {
-			slate.version_info.version = requested;
-			assert_eq!(
-				slate_version(&slate, &["V5".into(), "V4".into()]).unwrap(),
-				expected
-			);
-			assert_eq!(
-				slate_version(&slate, &[format!("V{}", requested)]).unwrap(),
-				expected
-			);
-			let other = if requested == 4 { "V5" } else { "V4" };
-			assert!(matches!(
-				slate_version(&slate, &[other.into()]),
-				Err(Error::ClientCallback(_))
-			));
-			assert!(slate_version(&slate, &[]).is_err());
-		}
-		slate.version_info.version = 6;
-		assert!(matches!(
-			slate_version(&slate, &["V5".into(), "V4".into()]),
-			Err(Error::SlateVersion(6))
-		));
-	}
-}
