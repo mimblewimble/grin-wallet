@@ -199,6 +199,11 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 	assert!(res.is_ok());
 	let pb = PathBuf::from(format!("{}/wallet1/grin-wallet.toml", test_dir));
 	assert!(pb.exists());
+	#[cfg(unix)]
+	assert!(grin_util::file::has_owner_permissions(
+		&pb.with_file_name(grin_wallet_config::config::API_SECRET_FILE_NAME)
+	)
+	.unwrap());
 
 	let req = serde_json::json!({
 		"jsonrpc": "2.0",
