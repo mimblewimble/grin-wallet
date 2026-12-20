@@ -404,8 +404,7 @@ mod tests {
 		assert!(
 			enc_wallet_seed
 				.decrypt_with_iterations(&password, &[220_000])
-				.unwrap()
-				== wallet_seed
+				.unwrap() == wallet_seed
 		);
 
 		// Wrong password
