@@ -18,7 +18,7 @@ use crate::blake2::blake2b::blake2b;
 use crate::contract::types::{ContractRevokeArgsAPI, ContractSetupArgsAPI, OutputSelectionArgs};
 use crate::contract::{new, sign, utils};
 use crate::error::Error;
-use crate::internal::tx;
+use crate::internal::updater;
 use crate::slate::Slate;
 use crate::types::{NodeClient, OutputData, OutputStatus, TxLogEntryType};
 use grin_keychain::Keychain;
@@ -64,14 +64,15 @@ where
 	// is still active; Unspent => a previous revoke cancelled it but the self-spend did not
 	// finish. Once the self-spend completes these reference the self-spend's tx id instead
 	// and are no longer matched here, which makes a repeat revoke a no-op.
-	let my_contributed_inputs = w
+	let associated = w
 		.iter()?
-		.filter(|out| {
-			out.tx_log_entry == Some(tx_id)
-				&& out.root_key_id == parent_key_id
-				&& (out.status == OutputStatus::Locked || out.status == OutputStatus::Unspent)
-		})
+		.filter(|out| out.tx_log_entry == Some(tx_id) && out.root_key_id == parent_key_id)
 		.collect::<Vec<OutputData>>();
+	let my_contributed_inputs = associated
+		.iter()
+		.filter(|out| out.status == OutputStatus::Locked || out.status == OutputStatus::Unspent)
+		.cloned()
+		.collect::<Vec<_>>();
 
 	// Cancel the original tx only if it is still in a cancellable state. On a resumed revoke
 	// it is already a *Cancelled type (and the inputs are Unspent), so we skip straight to
@@ -88,20 +89,23 @@ where
 			| TxLogEntryType::TxSelfSpend
 	);
 	if needs_cancel {
-		// 1. Unlock the inputs by cancelling the original tx.
-		tx::cancel_tx(&mut *w, keychain_mask, &parent_key_id, Some(tx_id), None)?;
-		// Drop the canceled slate's private context if one still exists (signing already
-		// deletes it).
-		if let Some(slate_id) = revoked_slate_id {
-			if let Some((key, _)) = crate::contract::context::stored(w, keychain_mask, slate_id)?
+		if revoked.confirmed {
+			return Err(Error::TransactionNotCancellable(tx_id.to_string()));
+		}
+		// Leave the other local party's transaction and context intact.
+		let context_key = match revoked_slate_id {
+			Some(slate_id) => crate::contract::context::stored(w, keychain_mask, slate_id)?
 				.into_iter()
 				.find(|(_, ctx)| ctx.parent_key_id == parent_key_id)
-			{
-				let mut batch = w.batch(keychain_mask)?;
-				batch.delete_private_context(&key)?;
-				batch.commit()?;
-			}
+				.map(|(key, _)| key),
+			None => None,
+		};
+		let mut batch = w.batch(keychain_mask)?;
+		if let Some(key) = context_key {
+			batch.delete_private_context(&key)?;
 		}
+		updater::cancel_tx_batch(&mut batch, revoked, associated, &parent_key_id)?;
+		batch.commit()?;
 	}
 
 	// Nothing of ours to double-spend: we contributed no inputs, or a prior revoke already
