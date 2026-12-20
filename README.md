@@ -40,6 +40,13 @@ cargo build --release
 ./target/release/grin-wallet
 ```
 
+The wallet can start a Grin node in the same process and use its API:
+```
+./target/release/grin-wallet --embedded-node <wallet-command>
+```
+The embedded node uses the normal `grin-server.toml` lookup. Pass a specific
+configuration with `--node-config <path>`.
+
 On Windows, install Visual Studio Build Tools 2022 with C++ support and the Windows SDK. Start VS Code from the **x64 Native Tools Command Prompt** so its terminal can find `cl.exe`. Then run:
 
 ```bat
