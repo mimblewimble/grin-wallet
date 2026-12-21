@@ -19,21 +19,19 @@ extern crate log;
 
 extern crate grin_wallet;
 
-use grin_wallet_api::{ECDHPubkey, JsonId, Owner};
-use grin_wallet_impls::test_framework::{self, LocalWalletClient, WalletProxy};
-
-use clap::App;
-use std::thread;
-use std::time::Duration;
-
 use grin_keychain::ExtKeychain;
+use grin_util::{file, Mutex};
+use grin_wallet_api::{ECDHPubkey, JsonId, Owner};
 use grin_wallet_config::GlobalWalletConfig;
+use grin_wallet_impls::test_framework::{self, LocalWalletClient, WalletProxy};
 use grin_wallet_impls::DefaultLCProvider;
 use grin_wallet_libwallet::{InitTxArgs, Slate, SlateVersion, VersionedSlate};
 
-use grin_util::Mutex;
+use clap::App;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 #[macro_use]
 mod common;
@@ -97,6 +95,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 
 		let p = wallet_proxy_a.clone();
 
+		let config = config2.clone();
 		thread::spawn(move || {
 			let yml = load_yaml!("../src/bin/grin-wallet.yml");
 			let app = App::from_yaml(yml);
@@ -106,6 +105,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 				"wallet1",
 				&client1,
 				arg_vec.clone(),
+				config.clone(),
 				|wallet_inst| {
 					let mut wallet_proxy = p.lock();
 					wallet_proxy.add_wallet(
@@ -139,9 +139,10 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		test_framework::award_blocks_to_wallet(&chain, wallet2.clone(), mask2, bh as usize, false);
 
 	// We have an owner API with no wallet initialized. Init the secure API
+	let api_secret2 = file::get_first_line(config2.members.wallet.api_secret_path);
 	let sec_key_str = "e00dcc4a009e3427c6b1e1a550c538179d46f3827a13ed74c759c860761caf1e";
 	let req = include_str!("data/v3_reqs/init_secure_api.req.json");
-	let res = send_request(1, "http://127.0.0.1:43420/v3/owner", req)?;
+	let res = send_request(1, "http://127.0.0.1:43420/v3/owner", req, &api_secret2).unwrap();
 	println!("RES 1: {:?}", res);
 
 	assert!(res.is_ok());
@@ -156,13 +157,14 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 2: {:?}", res);
 	assert!(res.is_ok());
 	assert_eq!(
 		PathBuf::from(res.unwrap()).canonicalize().unwrap(),
 		PathBuf::from(test_dir)
-			.join("wallet1_bootstrap")
+			.join("wallet2")
 			.canonicalize()
 			.unwrap()
 	);
@@ -182,6 +184,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 3: {:?}", res);
 	assert!(res.is_ok());
@@ -194,6 +197,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 4: {:?}", res);
 	assert!(res.is_ok());
@@ -219,6 +223,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	assert!(res.is_ok());
 	let tor = GlobalWalletConfig::new(pb.clone()).unwrap().tor_config();
@@ -233,6 +238,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 5: {:?}", res);
 	assert!(res.is_err());
@@ -245,6 +251,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 6: {:?}", res);
 	assert!(res.is_ok());
@@ -257,6 +264,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 7: {:?}", res);
 	assert!(res.is_err());
@@ -269,6 +277,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 8: {:?}", res);
 	assert!(res.is_ok());
@@ -292,6 +301,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 9: {:?}", res);
 	assert!(res.is_ok());
@@ -314,6 +324,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 10: {:?}", res);
 	assert!(res.is_err());
@@ -326,6 +337,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 11: {:?}", res);
 	assert!(res.is_ok());
@@ -348,6 +360,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 12: {:?}", res);
 	assert!(res.is_err());
@@ -360,6 +373,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 13: {:?}", res);
 	assert!(res.is_ok());
@@ -382,6 +396,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 14: {:?}", res);
 	assert!(res.is_ok());
@@ -407,6 +422,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 15: {:?}", res);
 	assert!(res.is_ok());
@@ -438,8 +454,12 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 			"slate": VersionedSlate::into_version(slate, SlateVersion::V4)?,
 		}
 	});
-	let res =
-		send_request::<VersionedSlate>(1, "http://127.0.0.1:43420/v2/foreign", &req.to_string())?;
+	let res = send_request::<VersionedSlate>(
+		1,
+		"http://127.0.0.1:43420/v2/foreign",
+		&req.to_string(),
+		&api_secret2,
+	)?;
 	println!("RES 16: {:?}", res);
 	assert!(res.is_ok());
 
@@ -451,6 +471,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 17: {:?}", res);
 	assert!(res.is_ok());
@@ -462,6 +483,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 17a: {:?}", res);
 	assert!(res.is_ok());
@@ -474,6 +496,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 18: {:?}", res);
 	assert!(res.is_err());
@@ -494,6 +517,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 19: {:?}", res);
 	assert!(res.is_ok());
@@ -518,6 +542,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 20: {:?}", res);
 
@@ -541,6 +566,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	assert!(res.is_ok());
 	println!("RES 21: {:?}", res);
@@ -562,6 +588,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	assert!(res.is_ok());
 	println!("RES 22: {:?}", res);
@@ -580,6 +607,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		&req.to_string(),
 		&shared_key,
+		&api_secret2,
 	)?;
 	assert!(res.is_ok());
 	println!("RES 23: {:?}", res);
@@ -592,6 +620,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	assert!(res.is_ok());
 
@@ -602,6 +631,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 24: {:?}", res);
 	assert!(res.is_ok());
@@ -614,6 +644,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 25: {:?}", res);
 	assert!(res.is_err());
@@ -626,6 +657,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 26: {:?}", res);
 	assert!(res.is_err());
@@ -638,6 +670,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:43420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret2,
 	)?;
 	println!("RES 27: {:?}", res);
 	assert!(res.is_ok());
