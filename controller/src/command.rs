@@ -1499,44 +1499,68 @@ where
 		}
 		Some(s) => s,
 	};
-	let (_, txs) = owner_api.retrieve_txs(keychain_mask, true, Some(args.id), None, None)?;
-	match args.dump_file {
-		None => {
-			if txs[0].confirmed {
-				error!(
-					"Transaction with id {} is confirmed. Not reposting.",
-					args.id
-				);
-				return Ok(());
-			}
-			if libwallet::sig_is_blank(
-				&stored_tx_slate.tx.as_ref().unwrap().kernels()[0].excess_sig,
-			) {
-				error!("Transaction at {} has not been finalized.", args.id);
-				return Ok(());
-			}
 
-			match owner_api.post_tx(keychain_mask, &stored_tx_slate, args.fluff) {
-				Ok(_) => info!("Reposted transaction at {}", args.id),
-				Err(e) => error!("Could not repost transaction at {}. Reason: {}", args.id, e),
-			}
+	let tx = match &stored_tx_slate.tx {
+		Some(tx) => tx,
+		None => {
+			error!("Slate with UUID {} has no transaction.", stored_tx_slate.id);
 			return Ok(());
 		}
-		Some(f) => {
-			let mut tx_file =
-				File::create(f.clone()).map_err(|e| Error::GenericError(format!("{}", e)))?;
-			tx_file
-				.write_all(
-					json::to_string(&stored_tx_slate.tx.unwrap())
-						.unwrap()
-						.as_bytes(),
-				)
-				.map_err(|e| Error::GenericError(format!("{}", e)))?;
-			tx_file
-				.sync_all()
-				.map_err(|e| Error::GenericError(format!("{}", e)))?;
-			info!("Dumped transaction data for tx {} to {}", args.id, f);
+	};
+
+	let (_, txs) = owner_api.retrieve_txs(keychain_mask, true, Some(args.id), None, None)?;
+	let tx_log = txs.first();
+	match tx_log {
+		None => {
+			error!("Transaction with id {} not exists. Not reposting.", args.id);
+			return Ok(());
 		}
+		Some(tx_log) => match args.dump_file {
+			None => {
+				if tx_log.confirmed {
+					error!(
+						"Transaction with id {} is confirmed. Not reposting.",
+						args.id
+					);
+					return Ok(());
+				}
+
+				let kernel = match tx.kernels().first() {
+					Some(k) => k,
+					None => {
+						error!(
+							"Transaction with id {} has no kernels. Not reposting.",
+							args.id
+						);
+						return Ok(());
+					}
+				};
+				if libwallet::sig_is_blank(&kernel.excess_sig) {
+					error!("Transaction with id {} has not been finalized.", args.id);
+					return Ok(());
+				}
+
+				match owner_api.post_tx(keychain_mask, &stored_tx_slate, args.fluff) {
+					Ok(_) => info!("Reposted transaction with id {}", args.id),
+					Err(e) => error!(
+						"Could not repost transaction with id {}. Reason: {}",
+						args.id, e
+					),
+				}
+				return Ok(());
+			}
+			Some(f) => {
+				let mut tx_file =
+					File::create(f.clone()).map_err(|e| Error::GenericError(format!("{}", e)))?;
+				tx_file
+					.write_all(json::to_string(&tx).unwrap().as_bytes())
+					.map_err(|e| Error::GenericError(format!("{}", e)))?;
+				tx_file
+					.sync_all()
+					.map_err(|e| Error::GenericError(format!("{}", e)))?;
+				info!("Dumped transaction data for tx {} to {}", args.id, f);
+			}
+		},
 	}
 	Ok(())
 }
