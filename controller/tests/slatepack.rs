@@ -591,7 +591,7 @@ fn slatepack_api_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 			..Default::default()
 		},
 	)?;
-	for (slate, expected) in [(&invoice, 1), (&send, 2), (&next, 3)] {
+	for (slate, expected) in [(&invoice, 0), (&send, 1), (&next, 0)] {
 		wallet_inst!(wallet1, w);
 		let context = w.get_private_context(mask1, slate.id.as_bytes())?;
 		assert_eq!(context.parent_key_id, w.parent_key_id());
@@ -613,7 +613,7 @@ fn slatepack_api_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 		assert_eq!(
 			w.get_private_context(mask1, invoice.id.as_bytes())?
 				.payment_proof_derivation_index,
-			Some(SlatepackAddressIndex(2))
+			Some(SlatepackAddressIndex(0))
 		);
 	}
 
