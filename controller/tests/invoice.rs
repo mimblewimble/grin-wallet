@@ -162,6 +162,13 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	api1.tx_lock_outputs(mask1, &slate)?;
 	assert_eq!(slate.state, SlateState::Invoice2);
 
+	// Private tx context not saved after locking outputs of processed invoice
+	{
+		wallet_inst!(wallet1, w);
+		let res = w.get_private_context(mask1, slate.id.as_bytes());
+		assert!(res.is_err());
+	}
+
 	assert_eq!(
 		api2.tx_lock_outputs(mask2, &slate),
 		Err(libwallet::Error::SlateState)
@@ -232,6 +239,13 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	println!("Self invoice slate init: {}", slate);
 	slate = api1.process_invoice_tx(mask1, &slate, args)?;
 	api1.tx_lock_outputs(mask1, &slate)?;
+
+	// Private tx context not deleted after locking outputs of processed invoice on self-send
+	{
+		wallet_inst!(wallet1, w);
+		let res = w.get_private_context(mask1, slate.id.as_bytes());
+		assert!(res.is_ok());
+	}
 
 	println!("Self invoice slate after process: {}", slate);
 
