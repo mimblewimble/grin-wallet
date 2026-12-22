@@ -99,6 +99,33 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 		thread::spawn(move || {
 			let yml = load_yaml!("../src/bin/grin-wallet.yml");
 			let app = App::from_yaml(yml);
+
+			// Can not start Owner API without API secret
+			let mut config_no_secret = config.clone();
+			config_no_secret.members.wallet.api_secret_path = None;
+			let err = execute_command_no_setup(
+				&app,
+				test_dir,
+				"wallet1",
+				&client1,
+				arg_vec.clone(),
+				config_no_secret,
+				|wallet_inst| {
+					let mut wallet_proxy = p.lock();
+					wallet_proxy.add_wallet(
+						"wallet1",
+						client1.get_send_instance(),
+						wallet_inst,
+						None,
+					);
+				},
+			)
+			.err();
+			assert!(err.is_some());
+			assert!(
+				format!("{}", err.unwrap()).contains("Can not launch Owner API without secret.")
+			);
+
 			execute_command_no_setup(
 				&app,
 				test_dir,
@@ -142,7 +169,14 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 	let api_secret2 = file::get_first_line(config2.members.wallet.api_secret_path);
 	let sec_key_str = "e00dcc4a009e3427c6b1e1a550c538179d46f3827a13ed74c759c860761caf1e";
 	let req = include_str!("data/v3_reqs/init_secure_api.req.json");
-	let res = send_request(1, "http://127.0.0.1:43420/v3/owner", req, &api_secret2).unwrap();
+
+	// Calls without API secret are not allowed.
+	let res: Result<Result<ECDHPubkey, common::WalletAPIReturnError>, grin_api::Error> =
+		send_request(1, "http://127.0.0.1:43420/v3/owner", req, &None);
+	assert!(res.is_err());
+	assert!(format!("{}", res.err().unwrap()).contains("401 Unauthorized"));
+
+	let res = send_request(1, "http://127.0.0.1:43420/v3/owner", req, &api_secret2)?;
 	println!("RES 1: {:?}", res);
 
 	assert!(res.is_ok());
