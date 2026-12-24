@@ -321,6 +321,48 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 		assert!(tx.confirmation_ts.is_some());
 	}
 
+	// wallet 2 can not send transaction with the same slate id as an outgoing wallet 1 transaction
+	{
+		let args = InitTxArgs {
+			src_acct_name: None,
+			amount: 1,
+			minimum_confirmations: 2,
+			max_outputs: 500,
+			num_change_outputs: 1,
+			selection_strategy_is_use_all: true,
+			..Default::default()
+		};
+		let slate_1 = api1.init_send_tx(mask1, args)?;
+		api1.tx_lock_outputs(mask1, &slate_1)?;
+
+		let args = InitTxArgs {
+			src_acct_name: None,
+			amount: 1,
+			minimum_confirmations: 2,
+			max_outputs: 500,
+			num_change_outputs: 1,
+			selection_strategy_is_use_all: true,
+			..Default::default()
+		};
+		let mut slate_2 = api2.init_send_tx(mask2, args)?;
+		slate_2.id = slate_1.id;
+
+		wallet::controller::foreign_single_use(
+			wallet1.clone(),
+			PathBuf::from(test_dir),
+			mask1_i.clone(),
+			|api| {
+				assert_eq!(
+					api.receive_tx(&slate_2, None, None).unwrap_err(),
+					libwallet::Error::SlateState
+				);
+				Ok(())
+			},
+		)?;
+
+		api1.cancel_tx(mask1, None, Some(slate_1.id))?;
+	}
+
 	// Estimate fee and locked amount for a transaction
 	{
 		let init_args = InitTxArgs {

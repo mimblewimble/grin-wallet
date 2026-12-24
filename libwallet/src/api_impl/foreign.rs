@@ -89,6 +89,9 @@ where
 	if ret_slate.state != SlateState::Standard1 {
 		return Err(Error::SlateState);
 	}
+
+	let keychain = w.keychain(keychain_mask)?;
+
 	let tx = updater::retrieve_txs(w, None, Some(ret_slate.id), None, None, false)?;
 	let mut log_cutoff = Context::cutoff_height(None, ret_slate.ttl_cutoff_height);
 	if w.has_context(&ret_slate.id)? {
@@ -96,6 +99,19 @@ where
 		let sent = tx.iter().find(|t| {
 			t.tx_type == TxLogEntryType::TxSent && t.parent_key_id == context.parent_key_id
 		});
+
+		// Check if incoming slate for self-send is not ours.
+		if sent.is_some() {
+			let (key, nonce) = context.get_public_keys(keychain.secp());
+			if !slate
+				.participant_data
+				.iter()
+				.any(|p| p.public_blind_excess == key && p.public_nonce == nonce)
+			{
+				return Err(Error::SlateState);
+			}
+		}
+
 		log_cutoff = context.auto_cancel_height(&ret_slate, sent);
 		ret_slate.ttl_cutoff_height =
 			Context::cutoff_height(log_cutoff, ret_slate.ttl_cutoff_height).unwrap_or(0);
@@ -113,8 +129,6 @@ where
 	}
 
 	ret_slate.tx = Some(Slate::empty_transaction());
-
-	let keychain = w.keychain(keychain_mask)?;
 
 	let context = tx::add_output_to_slate(
 		w,
