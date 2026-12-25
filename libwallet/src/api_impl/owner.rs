@@ -1041,7 +1041,22 @@ pub(super) fn lock_outputs<C: NodeClient, K: Keychain>(
 		}
 		return Err(err);
 	}
-	selection::lock_tx_context(w, keychain_mask, &sl, height, context, excess, late_lock)
+	selection::lock_tx_context(w, keychain_mask, &sl, height, context, excess, late_lock)?;
+
+	// Delete private context for invoice if it's not self-send
+	if cutoff == 0 && sl.state == SlateState::Invoice2 {
+		let count = w
+			.tx_log_iter()?
+			.flatten()
+			.filter(|tx| tx.tx_slate_id == Some(sl.id))
+			.count();
+		if count < 2 {
+			let mut batch = w.batch(keychain_mask)?;
+			batch.delete_private_context(sl.id.as_bytes())?;
+			batch.commit()?;
+		}
+	}
+	Ok(())
 }
 
 /// Finalize slate
