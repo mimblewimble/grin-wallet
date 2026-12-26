@@ -27,7 +27,6 @@ use grin_util::secp::constants::PEDERSEN_COMMITMENT_SIZE;
 use grin_util::secp::pedersen::Commitment;
 use grin_wallet_api::Owner;
 use grin_wallet_config::{GlobalWalletConfig, TorWalletConfig, WalletConfig};
-use grin_wallet_controller::command::GlobalArgs;
 use grin_wallet_controller::{command, Error};
 use grin_wallet_impls::{DefaultLCProvider, DefaultWalletImpl};
 use grin_wallet_libwallet::mwixnet::{MixnetReqCreationParams, MwixnetServerPublicKey};
@@ -1177,7 +1176,7 @@ where
 
 fn open_wallet<L, C, K>(
 	wallet: &grin_wallet_libwallet::WalletHandle<'static, L, C, K>,
-	global_wallet_args: &GlobalArgs,
+	global_wallet_args: &command::GlobalArgs,
 	wallet_args: &ArgMatches,
 ) -> Result<Option<SecretKey>, Error>
 where
@@ -1271,8 +1270,7 @@ where
 		}
 		("owner_api", Some(args)) => {
 			let mut c = wallet_config.clone();
-			let mut g = global_wallet_args.clone();
-			g.tls_conf = None;
+			let g = global_wallet_args.clone();
 			arg_parse!(parse_owner_api_args(&mut c, args));
 			command::owner_api(owner_api, keychain_mask, &c, &g, test_mode)
 		}

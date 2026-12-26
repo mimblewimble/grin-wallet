@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use grin_keychain::ExtKeychain;
 use grin_util::secp::key::SecretKey;
-use grin_util::{from_hex, static_secp_instance};
+use grin_util::{file, from_hex, static_secp_instance};
 use grin_wallet_impls::DefaultLCProvider;
 
 #[macro_use]
@@ -46,7 +46,9 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 	setup(test_dir);
 
 	// Create a new proxy to simulate server and wallet responses
-	setup_proxy!(test_dir, chain, wallet1, client1, mask1, wallet2, client2, _mask2);
+	setup_proxy!(
+		test_dir, chain, wallet1, config1, client1, mask1, wallet2, _config2, client2, _mask2
+	);
 
 	// add some blocks manually
 	let bh = 2u64;
@@ -73,6 +75,8 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 		SecretKey::from_slice(&secp, &sec_key_bytes).unwrap()
 	};
 
+	let api_secret = file::get_first_line(config1.api_secret_path);
+
 	// 1) Attempt to send an encrypted request before calling `init_secure_api`
 	let req = include_str!("data/v3_reqs/retrieve_info.req.json");
 	let res = send_request_enc::<String>(
@@ -81,20 +85,21 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:33420/v3/owner",
 		req,
 		&sec_key,
+		&api_secret,
 	)?;
 	println!("RES 1: {:?}", res);
 	assert!(res.is_err());
 	assert_eq!(res.unwrap_err().code, -32001);
 
 	// 2) Call any function on the V3 api without calling 'init_secure_api` first
-	let res = send_request::<String>(1, "http://127.0.0.1:33420/v3/owner", req)?;
+	let res = send_request::<String>(1, "http://127.0.0.1:33420/v3/owner", req, &api_secret)?;
 	println!("RES 2: {:?}", res);
 	assert!(res.is_err());
 	assert_eq!(res.unwrap_err().code, -32001);
 
 	// 3) Call 'init_secure_api' and negotiate shared key
 	let req = include_str!("data/v3_reqs/init_secure_api.req.json");
-	let res = send_request(1, "http://127.0.0.1:33420/v3/owner", req)?;
+	let res = send_request(1, "http://127.0.0.1:33420/v3/owner", req, &api_secret)?;
 	println!("RES 3: {:?}", res);
 
 	assert!(res.is_ok());
@@ -109,6 +114,7 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:33420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret,
 	)?;
 	println!("RES 4: {:?}", res);
 	assert!(res.is_ok());
@@ -123,6 +129,7 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:33420/v3/owner",
 		req,
 		&bad_key,
+		&api_secret,
 	)?;
 	println!("RES 5: {:?}", res);
 	assert!(res.is_err());
@@ -137,7 +144,12 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 			"body_enc:": "thisiswrong",
 		}
 	});
-	let res = send_request::<String>(1, "http://127.0.0.1:33420/v3/owner", &req.to_string())?;
+	let res = send_request::<String>(
+		1,
+		"http://127.0.0.1:33420/v3/owner",
+		&req.to_string(),
+		&api_secret,
+	)?;
 	println!("RES 6: {:?}", res);
 	assert!(res.is_err());
 	assert_eq!(res.unwrap_err().code, -32002);
@@ -152,7 +164,12 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 			"body_enc": "thisiswrong",
 		}
 	});
-	let res = send_request::<String>(1, "http://127.0.0.1:33420/v3/owner", &req.to_string())?;
+	let res = send_request::<String>(
+		1,
+		"http://127.0.0.1:33420/v3/owner",
+		&req.to_string(),
+		&api_secret,
+	)?;
 	println!("RES 7: {:?}", res);
 	assert!(res.is_err());
 	assert_eq!(res.unwrap_err().code, -32002);
@@ -165,6 +182,7 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:33420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret,
 	)?;
 	println!("RES 8: {:?}", res);
 	assert!(res.is_ok());
@@ -179,13 +197,14 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:33420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret,
 	)?;
 	println!("RES 9: {:?}", res);
 	assert!(res.is_ok());
 
 	// 10) Call 'init_secure_api' unencrypted (which we can do) and negotiate new shared key
 	let req = include_str!("data/v3_reqs/init_secure_api.req.json");
-	let res = send_request(1, "http://127.0.0.1:33420/v3/owner", req)?;
+	let res = send_request(1, "http://127.0.0.1:33420/v3/owner", req, &api_secret)?;
 	println!("RES 10: {:?}", res);
 
 	assert!(res.is_ok());
@@ -200,6 +219,7 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:33420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret,
 	)?;
 	println!("RES 11: {:?}", res);
 	assert!(res.is_ok());
@@ -220,6 +240,7 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:33420/v3/owner",
 		&req,
 		&shared_key,
+		&api_secret,
 	)?;
 	println!("RES 12: {:?}", res);
 	assert!(res.is_err());
@@ -233,6 +254,7 @@ fn owner_v3_init_secure() -> Result<(), grin_wallet_controller::Error> {
 		"http://127.0.0.1:33420/v3/owner",
 		req,
 		&shared_key,
+		&api_secret,
 	)?;
 	println!("RES 13: {:?}", res);
 	assert!(res.is_err());

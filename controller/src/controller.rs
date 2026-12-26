@@ -132,16 +132,21 @@ where
 	K: Keychain + 'static,
 {
 	let mut router = Router::new();
-	if let Some(api_secret) = api_secret {
-		let api_basic_auth =
-			"Basic ".to_string() + &to_base64(&("grin:".to_string() + &api_secret));
-		let basic_auth_middleware = Arc::new(BasicAuthMiddleware::new(
-			api_basic_auth,
-			&GRIN_OWNER_BASIC_REALM,
-			Some("/v2/foreign".into()),
+
+	let api_secret = api_secret.unwrap_or("".to_string());
+	if api_secret.is_empty() {
+		return Err(Error::GenericError(
+			"Can not launch Owner API without secret.".into(),
 		));
-		router.add_middleware(basic_auth_middleware);
 	}
+	let api_basic_auth = "Basic ".to_string() + &to_base64(&("grin:".to_string() + &api_secret));
+	let basic_auth_middleware = Arc::new(BasicAuthMiddleware::new(
+		api_basic_auth,
+		&GRIN_OWNER_BASIC_REALM,
+		Some("/v2/foreign".into()),
+	));
+	router.add_middleware(basic_auth_middleware);
+
 	let mut running_foreign = false;
 	if owner_api_include_foreign.unwrap_or(false) {
 		running_foreign = true;

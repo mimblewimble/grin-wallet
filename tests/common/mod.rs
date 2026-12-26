@@ -15,7 +15,6 @@
 extern crate grin_wallet;
 
 use grin_util as util;
-use grin_wallet_config as config;
 use grin_wallet_impls::test_framework::LocalWalletClient;
 
 use clap::{App, ArgMatches};
@@ -47,7 +46,7 @@ use url::Url;
 // Set up 2 wallets and launch the test proxy behind them
 #[macro_export]
 macro_rules! setup_proxy {
-	($test_dir: expr, $chain: ident, $wallet1: ident, $client1: ident, $mask1: ident, $wallet2: ident, $client2: ident, $mask2: ident) => {
+	($test_dir: expr, $chain: ident, $wallet1: ident, $config1: ident, $client1: ident, $mask1: ident, $wallet2: ident, $config2: ident, $client2: ident, $mask2: ident) => {
 		// Create a new proxy to simulate server and wallet responses
 		let mut wallet_proxy: WalletProxy<
 			DefaultLCProvider<LocalWalletClient, ExtKeychain>,
@@ -73,14 +72,10 @@ macro_rules! setup_proxy {
 
 		// add wallet to proxy
 		let config1 = initial_setup_wallet($test_dir, "wallet1");
-		let wallet_config1 = config1.clone().members.wallet;
+		let $config1 = config1.clone().members.wallet;
 		//config1.owner_api_listen_port = Some(13420);
-		let ($wallet1, mask1_i) = instantiate_wallet(
-			wallet_config1.clone(),
-			$client1.clone(),
-			"password",
-			"default",
-		)?;
+		let ($wallet1, mask1_i) =
+			instantiate_wallet($config1.clone(), $client1.clone(), "password", "default")?;
 		let $mask1 = (&mask1_i).as_ref();
 		wallet_proxy.add_wallet(
 			"wallet1",
@@ -98,14 +93,10 @@ macro_rules! setup_proxy {
 		}
 
 		let config2 = initial_setup_wallet($test_dir, "wallet2");
-		let wallet_config2 = config2.clone().members.wallet;
+		let $config2 = config2.clone().members.wallet;
 		//config2.api_listen_port = 23415;
-		let ($wallet2, mask2_i) = instantiate_wallet(
-			wallet_config2.clone(),
-			$client2.clone(),
-			"password",
-			"default",
-		)?;
+		let ($wallet2, mask2_i) =
+			instantiate_wallet($config2.clone(), $client2.clone(), "password", "default")?;
 		let $mask2 = (&mask2_i).as_ref();
 		wallet_proxy.add_wallet(
 			"wallet2",
@@ -175,6 +166,9 @@ pub fn config_command_wallet(
 			panic!("Error creating config file: {}", e);
 		});
 
+	let owner_secret_path = PathBuf::from(default_config.members.wallet.api_secret_path.unwrap());
+	grin_wallet_config::config::init_api_secret(&owner_secret_path).unwrap();
+
 	println!(
 		"File {} configured and created",
 		config_file_name.to_str().unwrap(),
@@ -192,6 +186,9 @@ pub fn initial_setup_wallet(dir_name: &str, wallet_name: &str) -> GlobalWalletCo
 	current_dir.push(dir_name);
 	current_dir.push(wallet_name);
 	let _ = fs::create_dir_all(current_dir.clone());
+
+	let _ = config_command_wallet(current_dir.to_str().unwrap(), wallet_name);
+
 	let mut config_file_name = current_dir.clone();
 	config_file_name.push("grin-wallet.toml");
 	reload_global_config(&config_file_name).unwrap()
@@ -282,6 +279,7 @@ pub fn execute_command_no_setup<C, F>(
 	wallet_name: &str,
 	client: &C,
 	arg_vec: Vec<&str>,
+	config: GlobalWalletConfig,
 	f: F,
 ) -> Result<String, grin_wallet_controller::Error>
 where
@@ -297,16 +295,6 @@ where
 {
 	let args = app.clone().get_matches_from(arg_vec);
 	let _ = get_wallet_subcommand(test_dir, wallet_name, args.clone());
-	// Avoid conflicts with local wallets
-	let wallet_dir = PathBuf::from(test_dir).join(format!("{}_bootstrap", wallet_name));
-	let mut config =
-		config::initial_setup_wallet(&ChainTypes::AutomatedTesting, Some(wallet_dir), true)
-			.unwrap();
-	let mut wallet_config = config.clone().members.wallet;
-	wallet_config.chain_type = None;
-	wallet_config.api_secret_path = None;
-	wallet_config.node_api_secret_path = None;
-	config.members.wallet = wallet_config;
 	wallet_args::wallet_command(&args, config, client.clone(), true, f)
 }
 
@@ -325,13 +313,14 @@ pub fn send_request<OUT>(
 	id: u64,
 	dest: &str,
 	req: &str,
+	api_secret: &Option<String>,
 ) -> Result<Result<OUT, WalletAPIReturnError>, api::Error>
 where
 	OUT: DeserializeOwned,
 {
 	let url = Url::parse(dest).unwrap();
 	let req_val: Value = serde_json::from_str(req).unwrap();
-	let res = post(&url, None, &req_val).map_err(|e| {
+	let res = post(&url, api_secret.clone(), &req_val).map_err(|e| {
 		let err_string = format!("{}", e);
 		println!("{}", err_string);
 		thread::sleep(Duration::from_millis(200));
@@ -369,6 +358,7 @@ pub fn send_request_enc<OUT>(
 	dest: &str,
 	req: &str,
 	shared_key: &SecretKey,
+	api_secret: &Option<String>,
 ) -> Result<Result<OUT, WalletAPIReturnError>, api::Error>
 where
 	OUT: DeserializeOwned,
@@ -376,7 +366,7 @@ where
 	let url = Url::parse(dest).unwrap();
 	let req_val: Value = serde_json::from_str(req).unwrap();
 	let req = EncryptedRequest::from_json(sec_req_id, &req_val, shared_key).unwrap();
-	let res = post(&url, None, &req).map_err(|e| {
+	let res = post(&url, api_secret.clone(), &req).map_err(|e| {
 		let err_string = format!("{}", e);
 		println!("{}", err_string);
 		thread::sleep(Duration::from_millis(200));
