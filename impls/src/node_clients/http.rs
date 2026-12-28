@@ -33,6 +33,9 @@ use std::time::Duration;
 
 const ENDPOINT: &str = "/v2/foreign";
 
+/// Maximum response size in bytes.
+pub const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
+
 #[derive(Clone)]
 pub struct HTTPNodeClient {
 	client: Client,
@@ -59,9 +62,9 @@ impl HTTPNodeClient {
 		request_timeout: Duration,
 	) -> Result<HTTPNodeClient, libwallet::Error> {
 		let client = if let Some((a, s)) = proxy {
-			Client::with_proxy(a, s, request_timeout)
+			Client::with_proxy(a, s, request_timeout, RESPONSE_LIMIT)
 		} else {
-			Client::new(request_timeout)
+			Client::new(request_timeout, RESPONSE_LIMIT)
 		};
 		Ok(HTTPNodeClient {
 			client: client.map_err(|_| libwallet::Error::Node)?,

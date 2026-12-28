@@ -15,6 +15,8 @@
 //! High level JSON/HTTP client API
 
 use crate::util::to_base64;
+
+use futures::StreamExt;
 use lazy_static::lazy_static;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::{ClientBuilder, Method, Proxy, RequestBuilder};
@@ -48,23 +50,34 @@ pub enum Error {
 #[derive(Clone)]
 pub struct Client {
 	client: reqwest::Client,
+	/// Response size limit.
+	resp_limit: usize,
 }
 
 impl Client {
 	/// New client
-	pub fn new(request_timeout: Duration) -> Result<Self, Error> {
-		Self::build(None, request_timeout)
+	pub fn new(request_timeout: Duration, resp_limit: usize) -> Result<Self, Error> {
+		Self::build(None, request_timeout, resp_limit)
 	}
 
 	pub fn with_proxy(
 		socks_proxy_addr: SocketAddr,
 		scheme: &'static str,
 		request_timeout: Duration,
+		resp_limit: usize,
 	) -> Result<Self, Error> {
-		Self::build(Some((socks_proxy_addr, scheme)), request_timeout)
+		Self::build(
+			Some((socks_proxy_addr, scheme)),
+			request_timeout,
+			resp_limit,
+		)
 	}
 
-	fn build(proxy: Option<(SocketAddr, &str)>, request_timeout: Duration) -> Result<Self, Error> {
+	fn build(
+		proxy: Option<(SocketAddr, &str)>,
+		request_timeout: Duration,
+		resp_limit: usize,
+	) -> Result<Self, Error> {
 		let mut headers = HeaderMap::new();
 		headers.insert(USER_AGENT, HeaderValue::from_static("grin-client"));
 		headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
@@ -85,7 +98,7 @@ impl Client {
 			.build()
 			.map_err(|e| Error::Internal(format!("Unable to build client: {}", e)))?;
 
-		Ok(Client { client })
+		Ok(Client { client, resp_limit })
 	}
 
 	/// Helper function to easily issue a HTTP GET request against a given URL that
@@ -253,9 +266,33 @@ impl Client {
 		if status.is_client_error() || status.is_server_error() {
 			return Err(Error::ResponseError(format!("HTTP {}", status)));
 		}
-		let text = resp
-			.text()
-			.await
+
+		if let Some(length) = resp.content_length() {
+			if length > self.resp_limit as u64 {
+				return Err(Error::ResponseError(format!(
+					"Response with length {} exceeds size limit {}",
+					length, self.resp_limit
+				)));
+			}
+		}
+
+		let mut body = Vec::new();
+		let mut stream = resp.bytes_stream();
+
+		while let Some(chunk) = stream.next().await {
+			let chunk =
+				chunk.map_err(|e| Error::ResponseError(format!("Cannot parse response: {}", e)))?;
+
+			if body.len().saturating_add(chunk.len()) > self.resp_limit {
+				return Err(Error::ResponseError(format!(
+					"Response exceeds size limit ({})",
+					self.resp_limit
+				)));
+			}
+			body.extend_from_slice(&chunk);
+		}
+
+		let text = String::from_utf8(body)
 			.map_err(|e| Error::ResponseError(format!("Cannot parse response: {}", e)))?;
 		Ok(text)
 	}
@@ -290,8 +327,16 @@ mod tests {
 				.timeout(Duration::from_secs(5))
 				.build()
 				.unwrap(),
+			resp_limit: 27,
 		};
 		for (status, body, expected) in [
+			(
+				"200 OK",
+				"{ long_value: 100000000000 }",
+				Err(Error::ResponseError(
+					"Response with length 28 exceeds size limit 27".to_string(),
+				)),
+			),
 			("200 OK", "{}", Ok(serde_json::json!({}))),
 			(
 				"401 Unauthorized",
