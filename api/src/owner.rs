@@ -56,6 +56,9 @@ use std::thread;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Maximum Owner API request size in bytes.
+pub const OWNER_REQUEST_LIMIT: usize = 16 * 1024 * 1024;
+
 /// Main interface into all wallet API functions.
 /// Wallet APIs are split into two separate blocks of functionality
 /// called the ['Owner'](struct.Owner.html) and ['Foreign'](struct.Foreign.html) APIs

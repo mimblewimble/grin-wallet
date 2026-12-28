@@ -43,6 +43,9 @@ pub enum ForeignCheckMiddlewareFn {
 	FinalizeTx,
 }
 
+/// Maximum Foreign API request size in bytes.
+pub const FOREIGN_REQUEST_LIMIT: usize = 16 * 1024 * 1024;
+
 /// Main interface into all wallet API functions.
 /// Wallet APIs are split into two separate blocks of functionality
 /// called the ['Owner'](struct.Owner.html) and ['Foreign'](struct.Foreign.html) APIs

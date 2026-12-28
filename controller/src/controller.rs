@@ -34,7 +34,7 @@ use grin_tor::ov3::OnionV3Address;
 use grin_tor::{
 	onion_service_status, start_onion_service_cancellable, stop_onion_service, ServiceStatus,
 };
-use grin_wallet_api::JsonId;
+use grin_wallet_api::{JsonId, FOREIGN_REQUEST_LIMIT, OWNER_REQUEST_LIMIT};
 use grin_wallet_config::config::{
 	add_global_config_listener, get_global_config, get_global_tor_config,
 	remove_global_config_listener,
@@ -43,7 +43,7 @@ use grin_wallet_libwallet::slatepack::SlatepackAddressIndex;
 
 use easy_jsonrpc_mw;
 use easy_jsonrpc_mw::{Handler, MaybeReply};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::HeaderValue;
 use hyper::{Request, Response, StatusCode};
@@ -745,7 +745,7 @@ where
 		running_foreign: bool,
 		api: Arc<Owner<L, C, K>>,
 	) -> Result<serde_json::Value, Error> {
-		let mut val: serde_json::Value = parse_body(req).await?;
+		let mut val: serde_json::Value = parse_body(req, OWNER_REQUEST_LIMIT).await?;
 		let mut is_init_secure_api = OwnerV3Helpers::is_init_secure_api(&val);
 		let mut was_encrypted = false;
 		let mut encrypted_req_id = JsonId::StrId(String::from(""));
@@ -890,7 +890,7 @@ where
 		req: Request<Incoming>,
 		api: Foreign<'static, L, C, K>,
 	) -> Result<serde_json::Value, Error> {
-		let val: serde_json::Value = parse_body(req).await?;
+		let val: serde_json::Value = parse_body(req, FOREIGN_REQUEST_LIMIT).await?;
 		let reply =
 			tokio::task::spawn_blocking(move || <dyn ForeignRpc>::handle_request(&api, val))
 				.await
@@ -1003,7 +1003,7 @@ fn response<T: Into<ApiBody>>(status: StatusCode, text: T) -> Response<ApiBody> 
 	builder.body(text.into()).unwrap()
 }
 
-async fn parse_body<T>(req: Request<Incoming>) -> Result<T, Error>
+async fn parse_body<T>(req: Request<Incoming>, limit: usize) -> Result<T, Error>
 where
 	for<'de> T: Deserialize<'de> + Send + 'static,
 {
@@ -1012,7 +1012,11 @@ where
 		.collect()
 		.await
 		.map_err(|e| Error::GenericError(format!("Failed to read request: {}", e)))?;
-	let raw = body_req.to_bytes();
+	let body = Limited::new(body_req, limit)
+		.collect()
+		.await
+		.map_err(|e| Error::GenericError(format!("Failed to read request: {}", e)))?;
+	let raw = body.to_bytes();
 
 	let cursor = Cursor::new(raw);
 	serde_json::from_reader(cursor)
