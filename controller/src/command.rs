@@ -26,6 +26,7 @@ use crate::libwallet::mwixnet::MixnetReqCreationParams;
 use crate::libwallet::slatepack::get_slatepack_file_contents;
 use crate::libwallet::slatepack::SlatepackAddressIndex;
 use crate::libwallet::OutputCommitMapping;
+use crate::libwallet::TxLogEntryType;
 use crate::libwallet::{
 	self, InitTxArgs, IssueInvoiceTxArgs, NodeClient, PaymentProof, Slate, SlateState, Slatepack,
 	SlatepackAddress, WalletLCProvider,
@@ -1489,7 +1490,7 @@ where
 	C: NodeClient + 'static,
 	K: keychain::Keychain + 'static,
 {
-	let stored_tx_slate = match owner_api.get_stored_tx(keychain_mask, Some(args.id), None)? {
+	let mut stored_tx_slate = match owner_api.get_stored_tx(keychain_mask, Some(args.id), None)? {
 		None => {
 			error!(
 				"Transaction with id {} does not have transaction data. Not reposting.",
@@ -1517,12 +1518,42 @@ where
 		}
 		Some(tx_log) => match args.dump_file {
 			None => {
+				if matches!(
+					tx_log.tx_type,
+					TxLogEntryType::TxReceivedCancelled | TxLogEntryType::TxSentCancelled
+				) {
+					error!(
+						"Transaction with id {} is canceled. Not reposting.",
+						args.id
+					);
+					return Ok(());
+				}
+
 				if tx_log.confirmed {
 					error!(
 						"Transaction with id {} is confirmed. Not reposting.",
 						args.id
 					);
 					return Ok(());
+				}
+
+				if let Some(ttl) = tx_log.ttl_cutoff_height {
+					stored_tx_slate.ttl_cutoff_height = ttl;
+					wallet_lock!(owner_api.wallet_inst, w);
+					match owner::check_ttl(w, &stored_tx_slate) {
+						Ok(_) => {}
+						Err(e) => {
+							return if matches!(e, libwallet::Error::TransactionExpired) {
+								error!(
+									"Transaction with id {} was expired. Not reposting.",
+									args.id
+								);
+								Ok(())
+							} else {
+								Err(e.into())
+							}
+						}
+					}
 				}
 
 				let kernel = match tx.kernels().first() {
