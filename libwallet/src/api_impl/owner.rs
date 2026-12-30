@@ -1313,31 +1313,21 @@ where
 	C: NodeClient + 'a,
 	K: Keychain + 'a,
 {
-	let parent_key_id = {
-		wallet_lock!(wallet_inst, w);
-		w.parent_key_id()
-	};
-	let client = {
-		wallet_lock!(wallet_inst, w);
-		w.w2n_client().clone()
-	};
-
 	// Step 1: Update outputs and transactions purely based on UTXO state
 	if let Some(ref s) = status_send_channel {
 		let _ = s.send(StatusMessage::UpdatingOutputs(
 			"Updating outputs from node".to_owned(),
 		));
 	}
-	let mut result = update_outputs(wallet_inst.clone(), keychain_mask, update_all)?;
-
-	if !result {
+	let Some(parent_key_id) = update_outputs(wallet_inst.clone(), keychain_mask, update_all)?
+	else {
 		if let Some(ref s) = status_send_channel {
 			let _ = s.send(StatusMessage::UpdateWarning(
 				"Updater Thread unable to contact node".to_owned(),
 			));
 		}
-		return Ok(result);
-	}
+		return Ok(false);
+	};
 
 	if let Some(ref s) = status_send_channel {
 		let _ = s.send(StatusMessage::UpdatingTransactions(
@@ -1350,7 +1340,7 @@ where
 		wallet_lock!(wallet_inst, w);
 		updater::retrieve_txs(w, None, None, None, Some(&parent_key_id), true)?
 	};
-	result = update_txs_via_kernel(wallet_inst.clone(), keychain_mask, &mut txs)?;
+	let result = update_txs_via_kernel(wallet_inst.clone(), keychain_mask, &mut txs)?;
 	if !result {
 		if let Some(ref s) = status_send_channel {
 			let _ = s.send(StatusMessage::UpdateWarning(
@@ -1361,6 +1351,10 @@ where
 	}
 
 	// Step 3: Scan back a bit on the chain
+	let client = {
+		wallet_lock!(wallet_inst, w);
+		w.w2n_client().clone()
+	};
 	let res = client.get_chain_tip();
 	// if we can't get the tip, don't continue
 	let tip = match res {
@@ -1439,18 +1433,17 @@ where
 	}
 
 	// Step 5: Cancel any transactions with an expired TTL
-	let mut cancelled = Vec::new();
 	for tx in txs {
-		if tx.confirmed || tx.tx_slate_id.is_some_and(|id| cancelled.contains(&id)) {
+		if tx.confirmed {
 			continue;
 		}
 		if let Some(e) = tx.ttl_cutoff_height {
 			if tip.0 >= e {
 				wallet_lock!(wallet_inst, w);
-				let parent_key_id = w.parent_key_id();
-				tx::cancel_tx(w, keychain_mask, &parent_key_id, Some(tx.id), None)?;
-				if let Some(id) = tx.tx_slate_id {
-					cancelled.push(id);
+				match tx::cancel_tx(w, keychain_mask, &parent_key_id, Some(tx.id), None) {
+					// A related entry may be confirmed or already cancelled
+					Err(Error::TransactionNotCancellable(_)) => continue,
+					res => res?,
 				}
 			}
 		}
@@ -1581,12 +1574,12 @@ where
 	Ok((sender_mine, recipient_mine))
 }
 
-/// Attempt to update outputs in wallet, return whether it was successful
+/// Return the account whose outputs were refreshed.
 fn update_outputs<'a, L, C, K>(
 	wallet_inst: crate::WalletHandle<'a, L, C, K>,
 	keychain_mask: Option<&SecretKey>,
 	update_all: bool,
-) -> Result<bool, Error>
+) -> Result<Option<Identifier>, Error>
 where
 	L: WalletLCProvider<'a, C, K>,
 	C: NodeClient + 'a,
@@ -1595,13 +1588,9 @@ where
 	wallet_lock!(wallet_inst, w);
 	let parent_key_id = w.parent_key_id();
 	match updater::refresh_outputs(w, keychain_mask, &parent_key_id, update_all) {
-		Ok(_) => Ok(true),
-		Err(e) => {
-			if let Error::InvalidKeychainMask = e {
-				return Err(e);
-			}
-			Ok(false)
-		}
+		Ok(_) => Ok(Some(parent_key_id)),
+		Err(e @ Error::InvalidKeychainMask) => Err(e),
+		Err(_) => Ok(None),
 	}
 }
 
@@ -1616,11 +1605,6 @@ where
 	C: NodeClient + 'a,
 	K: Keychain + 'a,
 {
-	let parent_key_id = {
-		wallet_lock!(wallet_inst, w);
-		w.parent_key_id()
-	};
-
 	let mut client = {
 		wallet_lock!(wallet_inst, w);
 		w.w2n_client().clone()
@@ -1650,7 +1634,7 @@ where
 				let mut batch = w.batch(keychain_mask)?;
 				tx.confirmed = true;
 				tx.update_confirmation_ts();
-				batch.save_tx_log_entry(tx.clone(), &parent_key_id)?;
+				batch.save_tx_log_entry(tx.clone(), &tx.parent_key_id)?;
 				batch.commit()?;
 			}
 		} else {
