@@ -27,6 +27,7 @@ use impls::{PathToSlate, SlateGetter as _, SlatePutter as _};
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
+use wallet::command::{repost, RepostArgs};
 
 #[macro_use]
 mod common;
@@ -205,7 +206,32 @@ fn file_repost_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error>
 	// Now repost from cached
 	let (_, txs) = api1.retrieve_txs(mask1, true, None, Some(slate.id), None)?;
 	let stored_tx_slate = api1.get_stored_tx(mask1, Some(txs[0].id), None)?.unwrap();
-	api1.post_tx(mask1, &stored_tx_slate, false)?;
+	let mut api1 = api1;
+	let mut repost_tx = |tx: &core::core::Transaction, dump_file| {
+		{
+			wallet_inst!(wallet1, w);
+			w.store_tx(&slate.id.to_string(), tx)?;
+		}
+		let args = RepostArgs {
+			id: txs[0].id,
+			dump_file,
+			fluff: false,
+		};
+		repost(&mut api1, mask1, args)
+	};
+	assert!(matches!(
+		repost_tx(&core::core::Transaction::empty(), None),
+		Err(wallet::Error::LibWallet(libwallet::Error::Transaction(
+			core::core::transaction::Error::InvalidFeeFields
+		)))
+	));
+	let dump = format!("{}/dump.tx", test_dir);
+	assert!(matches!(
+		repost_tx(stored_tx.unwrap().tx_or_err()?, Some(dump.clone())),
+		Err(wallet::Error::LibWallet(libwallet::Error::StoredTx(_)))
+	));
+	assert!(!std::path::Path::new(&dump).exists());
+	repost_tx(stored_tx_slate.tx_or_err()?, None).unwrap();
 	bh += 1;
 
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 3, false);

@@ -1480,6 +1480,20 @@ pub struct RepostArgs {
 	pub fluff: bool,
 }
 
+fn matches_stored_tx(log: &libwallet::TxLogEntry, id: Uuid, tx: &core::Transaction) -> bool {
+	if log.tx_slate_id != Some(id) {
+		return false;
+	}
+	let Some(excess) = log.kernel_excess else {
+		return true;
+	};
+	match tx.kernels() {
+		// Unfinished transactions can still be exported
+		[kernel] if libwallet::sig_is_blank(&kernel.excess_sig) => true,
+		kernels => kernels.iter().any(|k| k.excess == excess),
+	}
+}
+
 pub fn repost<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<&SecretKey>,
@@ -1510,8 +1524,14 @@ where
 	};
 
 	let (_, txs) = owner_api.retrieve_txs(keychain_mask, true, Some(args.id), None, None)?;
-	let tx_log = txs.first();
-	match tx_log {
+	match txs.first() {
+		Some(log) if !matches_stored_tx(log, stored_tx_slate.id, tx) => {
+			return Err(libwallet::Error::StoredTx(format!(
+				"Stored transaction does not match log entry {}",
+				args.id
+			))
+			.into());
+		}
 		None => {
 			error!("Transaction with id {} not exists. Not reposting.", args.id);
 			return Ok(());

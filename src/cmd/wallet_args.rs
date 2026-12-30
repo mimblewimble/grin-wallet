@@ -976,16 +976,14 @@ pub fn parse_post_args(args: &ArgMatches) -> Result<command::PostArgs, ParseErro
 }
 
 pub fn parse_repost_args(args: &ArgMatches) -> Result<command::RepostArgs, ParseError> {
-	let tx_id = match args.value_of("id") {
-		None => None,
-		Some(tx) => Some(parse_u64(tx, "id")? as u32),
-	};
-
+	let id = parse_required(args, "id")?
+		.parse::<u32>()
+		.map_err(|e| ParseError::ArgumentError(format!("Invalid transaction id: {}", e)))?;
 	let fluff = args.is_present("fluff");
 	let dump_file = args.value_of("dumpfile").map(|d| d.to_owned());
 
 	Ok(command::RepostArgs {
-		id: tx_id.unwrap(),
+		id,
 		dump_file,
 		fluff,
 	})
@@ -1420,6 +1418,22 @@ where
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn repost_id() {
+		let yaml = load_yaml!("../bin/grin-wallet.yml");
+		let parse = |command: &str| {
+			let matches = clap::App::from_yaml(yaml)
+				.get_matches_from_safe(command.split_whitespace())
+				.unwrap();
+			parse_repost_args(matches.subcommand_matches("repost").unwrap())
+		};
+		let max = parse("grin-wallet repost -i 4294967295").unwrap();
+		assert_eq!(max.id, u32::MAX);
+		for command in ["grin-wallet repost", "grin-wallet repost -i 4294967296"] {
+			assert!(matches!(parse(command), Err(ParseError::ArgumentError(_))));
+		}
+	}
 
 	#[test]
 	fn parses_change_outputs() {
