@@ -1498,6 +1498,7 @@ where
 	K: keychain::Keychain + 'static,
 {
 	let id = selected.id;
+	let reverted = selected.tx_type == TxLogEntryType::TxReverted;
 	let mut cutoff = None;
 	for entry in entries {
 		// The slate ID alone does not identify the other side of a self-send
@@ -1511,7 +1512,18 @@ where
 		) {
 			return Err(libwallet::Error::TransactionWasCancelled(id.to_string()));
 		}
-		if entry.confirmed {
+		// The sender's confirmation can be stale after a reorg
+		let confirmed = match entry.kernel_excess {
+			Some(excess) if reverted && !is_selected && entry.confirmed => {
+				let mut client = {
+					wallet_lock!(owner_api.wallet_inst, w);
+					w.w2n_client().clone()
+				};
+				client.get_kernel(&excess, None, None)?.is_some()
+			}
+			_ => entry.confirmed,
+		};
+		if confirmed {
 			return Err(libwallet::Error::TransactionAlreadyConfirmed);
 		}
 		cutoff = cutoff

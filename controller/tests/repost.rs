@@ -416,6 +416,29 @@ fn repost_node_error() {
 }
 
 #[test]
+fn reverted_self_send() {
+	run_repost("test_output/reverted_repost", |api, _| {
+		let id = self_send(api)?;
+		api.set_active_account(None, "recipient")?;
+		// A partial scan can revert the receipt before the sender refreshes
+		api.updater_running.store(true, Ordering::Relaxed);
+		libwallet::wallet_lock!(api.wallet_inst, w);
+		let sender = w.parent_key_id_for(Some("default"))?;
+		let recipient = w.parent_key_id();
+		let mut sent = w.get_tx_log_entry(&id, &sender)?.unwrap();
+		let mut received = w.get_tx_log_entry(&id, &recipient)?.unwrap();
+		sent.confirmed = true;
+		received.tx_type = TxLogEntryType::TxReverted;
+		let mut batch = w.batch(None)?;
+		batch.save_tx_log_entry(sent, &sender)?;
+		batch.save_tx_log_entry(received, &recipient)?;
+		batch.commit()?;
+		Ok(id)
+	})
+	.unwrap();
+}
+
+#[test]
 fn cancelled_self_send() {
 	let result = run_repost("test_output/cancelled_repost", |api, _| {
 		let id = self_send(api)?;
