@@ -1457,7 +1457,6 @@ where
 	/// * Ok(Some([Slate](../grin_wallet_libwallet/slate/struct.Slate.html)) containing the stored
 	///   transaction, if successful. Note that this Slate will not contain all the fields used by
 	///   the original Slate that resulted in the transaction.
-	/// * Ok(None) if the stored Transaction isn't found.
 	/// * [`libwallet::Error`](../grin_wallet_libwallet/struct.Error.html) if an error is encountered.
 	///
 	/// # Example
