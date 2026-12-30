@@ -603,19 +603,13 @@ where
 	)?;
 	if tx_id.is_none()
 		&& txs.1.len() == 2
-		&& txs
-			.1
-			.iter()
-			.filter(|t| t.tx_type == TxLogEntryType::TxSent)
-			.count()
-			== 1
-		&& txs
-			.1
-			.iter()
-			.filter(|t| t.tx_type == TxLogEntryType::TxReceived)
-			.count()
-			== 1
-	{
+		&& txs.1.iter().any(|t| t.tx_type == TxLogEntryType::TxSent)
+		&& txs.1.iter().any(|t| {
+			matches!(
+				t.tx_type,
+				TxLogEntryType::TxReceived | TxLogEntryType::TxReceivedCancelled
+			)
+		}) {
 		txs.1.retain(|t| t.tx_type == TxLogEntryType::TxSent);
 	}
 	if txs.1.len() != 1 {

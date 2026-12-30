@@ -350,7 +350,9 @@ where
 	let tx_vec =
 		updater::retrieve_txs(wallet, tx_id, tx_slate_id, None, Some(parent_key_id), false)?;
 	let first = tx_vec
-		.first()
+		.iter()
+		.find(|tx| tx.tx_type == TxLogEntryType::TxSent)
+		.or_else(|| tx_vec.first())
 		.ok_or_else(|| Error::TransactionDoesntExist(tx_id_string.clone()))?;
 	let slate_id = first.tx_slate_id;
 	let entries = if let Some(id) = first.tx_slate_id {
@@ -358,6 +360,14 @@ where
 		for entry in wallet.tx_log_iter()? {
 			let entry = entry?;
 			if entry.tx_slate_id == Some(id) {
+				// Don't cancel a finalized send for a different kernel
+				if first.tx_type != TxLogEntryType::TxSent
+					&& entry.tx_type == TxLogEntryType::TxSent
+					&& entry.tx_slate_state == Some(crate::SlateState::Standard3)
+					&& entry.kernel_excess != first.kernel_excess
+				{
+					continue;
+				}
 				entries.push(entry);
 			}
 		}
@@ -517,13 +527,12 @@ where
 	wallet.store_tx(&slate.id.to_string(), slate.tx_or_err()?)?;
 	let mut batch = wallet.batch(keychain_mask)?;
 	for mut entry in entries {
-		// Do not update txs with different kernel
-		if entry.tx_type != kind && entry.kernel_excess != kernel_excess {
+		// Update the other role only if the kernel matches
+		if entry.kernel_excess != kernel_excess {
 			continue;
 		}
 
 		entry.tx_slate_state = Some(state.clone());
-		entry.kernel_excess = kernel_excess;
 		entry.stored_tx = Some(format!("{}.grintx", slate.id));
 		let parent = entry.parent_key_id.clone();
 		batch.save_tx_log_entry(entry, &parent)?;

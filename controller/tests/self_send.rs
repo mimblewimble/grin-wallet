@@ -232,6 +232,15 @@ fn transfer(
 					)?;
 					api1.set_active_account(None, source)?;
 					api1.retrieve_summary_info(None, true, 1)?;
+				} else if !invoice && !separate {
+					receiver.set_active_account(None, dest)?;
+					let (_, txs) =
+						receiver.retrieve_txs(None, false, None, Some(slate.id), None)?;
+					let received = txs
+						.iter()
+						.find(|t| t.tx_type == TxLogEntryType::TxReceived)
+						.unwrap();
+					receiver.cancel_tx(None, Some(received.id), None)?;
 				} else {
 					api1.set_active_account(None, source)?;
 					api1.cancel_tx(None, None, Some(slate.id))?;
@@ -341,6 +350,14 @@ fn transfer(
 				let entry = entries.iter().find(|t| t.tx_type == kind).unwrap();
 				assert!(entry.confirmed);
 				assert_eq!(entry.tx_slate_id, Some(slate.id));
+				if !separate {
+					assert_eq!(
+						entry.kernel_excess,
+						Some(slate.tx_or_err()?.kernels()[0].excess)
+					);
+					assert_eq!(entry.tx_slate_state, Some(state.clone()));
+					assert_eq!(entry.stored_tx, Some(format!("{}.grintx", slate.id)));
+				}
 				if kind == TxLogEntryType::TxSent {
 					assert_eq!(entry.fee, Some(slate.fee_fields));
 				}
