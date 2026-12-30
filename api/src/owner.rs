@@ -624,6 +624,15 @@ where
 		Ok(res)
 	}
 
+	/// Refresh wallet state unless the background updater is running
+	pub fn refresh_from_node(&self, keychain_mask: Option<&SecretKey>) -> Result<bool, Error> {
+		if self.updater_running.load(Ordering::Relaxed) {
+			return Ok(false);
+		}
+		let status = self.status_tx.lock().clone();
+		owner::update_wallet_state(self.wallet_inst.clone(), keychain_mask, &status, false)
+	}
+
 	/// Returns summary information from the active account in the wallet.
 	///
 	/// # Arguments

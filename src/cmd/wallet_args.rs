@@ -1380,8 +1380,17 @@ where
 			command::post(owner_api, km, a)
 		}
 		("repost", Some(args)) => {
-			let a = arg_parse!(parse_repost_args(args));
-			command::repost(owner_api, km, a)
+			use grin_wallet_libwallet::Error as WalletError;
+			let args = arg_parse!(parse_repost_args(args));
+			let id = args.id;
+			let reason = match command::repost(owner_api, km, args) {
+				Err(Error::LibWallet(WalletError::TransactionExpired)) => "has expired",
+				Err(Error::LibWallet(WalletError::TransactionWasCancelled(_))) => "is canceled",
+				Err(Error::LibWallet(WalletError::TransactionAlreadyConfirmed)) => "is confirmed",
+				result => return result,
+			};
+			log::error!("Transaction with id {id} {reason}. Not reposting.");
+			Ok(())
 		}
 		("cancel", Some(args)) => {
 			let a = arg_parse!(parse_cancel_args(args));

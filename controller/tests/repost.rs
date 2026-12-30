@@ -21,7 +21,7 @@ extern crate grin_wallet_libwallet as libwallet;
 use grin_core as core;
 use std::path::PathBuf;
 
-use self::libwallet::InitTxArgs;
+use self::libwallet::{InitTxArgs, IssueInvoiceTxArgs, TxLogEntryType};
 use impls::test_framework::{self, LocalWalletClient};
 use impls::{PathToSlate, SlateGetter as _, SlatePutter as _};
 use std::sync::atomic::Ordering;
@@ -262,4 +262,129 @@ fn wallet_file_repost() {
 		panic!("Libwallet Error: {}", e);
 	}
 	clean_output_dir(test_dir);
+}
+
+type TestOwner = grin_wallet_api::Owner<
+	impls::DefaultLCProvider<LocalWalletClient, grin_keychain::ExtKeychain>,
+	LocalWalletClient,
+	grin_keychain::ExtKeychain,
+>;
+
+fn run_repost(
+	dir: &'static str,
+	prepare: impl FnOnce(&TestOwner, &grin_chain::Chain) -> Result<uuid::Uuid, libwallet::Error>,
+) -> Result<(), wallet::Error> {
+	setup(dir);
+	let mut proxy = create_wallet_proxy(dir);
+	let chain = proxy.chain.clone();
+	let running = proxy.running.clone();
+	create_wallet_and_add!(client, wallet, mask, dir, "wallet", None, &mut proxy, false, api);
+	let mut api = api;
+	let result = common::with_proxy(
+		move || proxy.run(),
+		running,
+		|| {
+			test_framework::award_blocks_to_wallet(&chain, wallet, None, 10, false)?;
+			let id = prepare(&api, &chain).unwrap();
+			let (_, entries) = api.retrieve_txs(None, false, None, Some(id), None)?;
+			assert_eq!(entries.len(), 1);
+			let args = RepostArgs {
+				id: entries[0].id,
+				dump_file: None,
+				fluff: false,
+			};
+			let before = chain.head().unwrap().height;
+			let expected_height = if api.updater_running.load(Ordering::Relaxed) {
+				let (_, info) = api.retrieve_summary_info(None, false, 1)?;
+				info.last_confirmed_height
+			} else {
+				before
+			};
+			let result = repost(&mut api, None, args);
+			let (_, info) = api.retrieve_summary_info(None, false, 1)?;
+			assert_eq!(info.last_confirmed_height, expected_height);
+			let after = chain.head().unwrap().height;
+			assert_eq!(after, before + u64::from(result.is_ok()));
+			result
+		},
+	);
+	clean_output_dir(dir);
+	result
+}
+
+fn invoice_repost(dir: &'static str, account: &str, ttl: u64) -> Result<(), wallet::Error> {
+	run_repost(dir, |api, chain| {
+		api.create_account_path(None, "issuer")?;
+		let args = IssueInvoiceTxArgs {
+			dest_acct_name: Some("issuer".into()),
+			amount: core::consensus::REWARD,
+			..Default::default()
+		};
+		let invoice = api.issue_invoice_tx(None, args)?;
+		let args = InitTxArgs {
+			minimum_confirmations: 1,
+			ttl_blocks: Some(ttl),
+			..Default::default()
+		};
+		let payment = api.process_invoice_tx(None, &invoice, args)?;
+		api.tx_lock_outputs(None, &payment)?;
+		api.finalize_tx(None, &payment)?;
+		api.set_active_account(None, account)?;
+		test_framework::award_blocks_to_wallet(chain, api.wallet_inst.clone(), None, 1, false)?;
+		// Leave the payer one block behind while the issuer refreshes normally
+		if account == "default" {
+			let (_, info) = api.retrieve_summary_info(None, false, 1)?;
+			assert!(info.last_confirmed_height < payment.ttl_cutoff_height);
+			api.updater_running.store(true, Ordering::Relaxed);
+		}
+		Ok(invoice.id)
+	})
+}
+
+#[test]
+fn stale_repost_height() {
+	let result = invoice_repost("test_output/stale_repost", "default", 1);
+	assert_eq!(result, Err(libwallet::Error::TransactionExpired.into()));
+}
+
+#[test]
+fn expired_self_invoice() {
+	let result = invoice_repost("test_output/expired_repost", "issuer", 1);
+	assert_eq!(result, Err(libwallet::Error::TransactionExpired.into()));
+}
+
+#[test]
+fn unexpired_self_invoice() {
+	invoice_repost("test_output/valid_repost", "issuer", 2).unwrap();
+}
+
+#[test]
+fn cancelled_self_send() {
+	let result = run_repost("test_output/cancelled_repost", |api, _| {
+		api.create_account_path(None, "recipient")?;
+		let args = InitTxArgs {
+			amount: core::consensus::REWARD,
+			minimum_confirmations: 1,
+			..Default::default()
+		};
+		let slate = api.send_to_account(None, args, "recipient", false, false, false)?;
+		// Older wallets could cancel just the sending side
+		{
+			libwallet::wallet_lock!(api.wallet_inst, w);
+			let parent = w.parent_key_id();
+			let mut sent = w.get_tx_log_entry(&slate.id, &parent)?.unwrap();
+			sent.tx_type = TxLogEntryType::TxSentCancelled;
+			let mut batch = w.batch(None)?;
+			batch.save_tx_log_entry(sent, &parent)?;
+			batch.commit()?;
+		}
+		api.set_active_account(None, "recipient")?;
+		Ok(slate.id)
+	});
+	assert!(matches!(
+		result,
+		Err(wallet::Error::LibWallet(
+			libwallet::Error::TransactionWasCancelled(_)
+		))
+	));
 }
