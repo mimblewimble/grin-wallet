@@ -79,7 +79,7 @@ fn file_repost_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error>
 
 	// add some accounts
 	api1.create_account_path(mask1, "mining")?;
-	api1.create_account_path(mask1, "listener")?;
+	let listener = api1.create_account_path(mask1, "listener")?;
 
 	api2.create_account_path(mask2, "account1")?;
 	api2.create_account_path(mask2, "account2")?;
@@ -226,12 +226,14 @@ fn file_repost_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error>
 		)))
 	));
 	let dump = format!("{}/dump.tx", test_dir);
+	let previous = stored_tx.unwrap();
 	assert!(matches!(
-		repost_tx(stored_tx.unwrap().tx_or_err()?, Some(dump.clone())),
+		repost_tx(previous.tx_or_err()?, Some(dump.clone())),
 		Err(wallet::Error::LibWallet(libwallet::Error::StoredTx(_)))
 	));
 	assert!(!std::path::Path::new(&dump).exists());
-	let mut unfinished = stored_tx_slate.tx_or_err()?.clone();
+	let tx = stored_tx_slate.tx_or_err()?;
+	let mut unfinished = tx.clone();
 	unfinished.body.kernels[0].excess_sig = core::core::TxKernel::empty().excess_sig;
 	assert_eq!(
 		repost_tx(&unfinished, None),
@@ -244,7 +246,18 @@ fn file_repost_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error>
 		std::fs::read(dump).unwrap(),
 		serde_json::to_vec(&unfinished).unwrap()
 	);
-	repost_tx(stored_tx_slate.tx_or_err()?, None).unwrap();
+	// A confirmed receipt can share the slate ID without sharing the kernel
+	{
+		wallet_inst!(wallet1, w);
+		let mut receipt = w.get_tx_log_entry(&previous.id, &listener)?.unwrap();
+		assert!(receipt.confirmed);
+		assert_ne!(receipt.kernel_excess.unwrap(), tx.kernels()[0].excess);
+		receipt.tx_slate_id = Some(slate.id);
+		let mut batch = w.batch(mask1)?;
+		batch.save_tx_log_entry(receipt, &listener)?;
+		batch.commit()?;
+	}
+	repost_tx(tx, None).unwrap();
 	bh += 1;
 
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 3, false);
