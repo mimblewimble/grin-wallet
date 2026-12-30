@@ -46,6 +46,12 @@ On Windows, install Visual Studio Build Tools 2022 with C++ support and the Wind
 cargo build --release --locked
 ```
 
+To build the documentation locally:
+
+```sh
+cargo doc --workspace
+```
+
 ## License
 
 Apache License v2.0

@@ -13,6 +13,7 @@ const clientOptions = {
 	hostname: 'localhost',
 	port: 3420,
 	path: '/v3/owner',
+	timeout: 60000
 };
 
 if (ownerApiSecret) {
@@ -22,6 +23,10 @@ if (ownerApiSecret) {
 }
 
 const client = jayson.client.http(clientOptions);
+client.on('http response', (res, req) => {
+	// Pass response errors to the request
+	res.once('error', err => req.emit('error', err));
+});
 
 // Demo implementation of using `aes-256-gcm` with node.js's `crypto` lib.
 const aes256gcm = (shared_secret) => {
@@ -74,14 +79,18 @@ class JSONRequestEncrypted {
 		}
 		let response = await client.request('encrypted_request_v3', params);
 
-		if (response.err) {
-			throw response.err
+		if (response.error) {
+			throw new Error(`${response.error.code}: ${response.error.message}`);
 		}
 
 		const nonce2 = Buffer.from(response.result.Ok.nonce, 'hex');
 		const data = Buffer.from(response.result.Ok.body_enc, 'base64');
 
-		return aesCipher.decrypt(data, nonce2)
+		const resp = JSON.parse(aesCipher.decrypt(data, nonce2));
+		if (resp.error) {
+			throw new Error(`${resp.error.code}: ${resp.error.message}`);
+		}
+		return resp;
 	}
 }
 
@@ -93,15 +102,16 @@ async function initSecure() {
 		'ecdh_pubkey': publicKey
 	}	
 	let response = await client.request('init_secure_api', params);
-	if (response.err) {
-		throw response.err
+	if (response.error) {
+		throw new Error(`${response.error.code}: ${response.error.message}`);
+	}
+
+	const err = response.result.Err;
+	if (err !== undefined) {
+		throw new Error(typeof err === 'string' ? err : JSON.stringify(err));
 	}
 
 	return ecdh.computeSecret(response.result.Ok, 'hex', 'hex')
-}
-
-function sleep(ms) {
-	return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 async function main() {
@@ -112,8 +122,7 @@ async function main() {
 		"password": "",
 	}).send(shared_key);
 
-	let token = JSON.parse(response).result;
-
+	let token = response.result.Ok;
 	let iterations = 1;
 
 	for (i=0; i<iterations*2; i+=2)  {
@@ -123,8 +132,7 @@ async function main() {
 			"minimum_confirmations": 1,
 		}).send(shared_key)
 
-		console.log("Info Response: ", info_response);
-		await sleep(2000)
+		console.log("Info Response: ", JSON.stringify(info_response));
 
 		let txs_response = await new JSONRequestEncrypted(i+1, 'retrieve_txs', {
 			"token": token,
@@ -133,12 +141,12 @@ async function main() {
 			"tx_slate_id": null,
 		}).send(shared_key)
 
-		console.log("Txs Response: ", txs_response);
-		await sleep(2000)
+		console.log("Txs Response: ", JSON.stringify(txs_response));
 	}
 }
 
-
-
-main();
+main().catch(err => {
+	console.error(err.message || err.code || err);
+	process.exitCode = 1;
+});
 

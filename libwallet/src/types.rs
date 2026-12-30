@@ -975,7 +975,7 @@ fn read_bytes_len_prefix<R: ser::Reader>(reader: &mut R) -> Result<Vec<u8>, ser:
 	}
 }
 
-/// Serializes an Option<Duration> to and from a string
+/// Serializes an `Option<Duration>` to and from a string
 pub mod option_duration_as_secs {
 	use serde::de::Error;
 	use serde::{Deserialize, Deserializer, Serializer};

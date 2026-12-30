@@ -74,7 +74,7 @@ Provided `WalletBackend` parameterized with implementations of `NodeClient` and 
 
 There is currently only a single implementation of the Keychain trait within the Grin code, in the `keychain` crate exported as `ExtKeyChain`.
 The `Keychain` trait makes several assumptions about the underlying implementation, particularly that it will adhere to a
-[BIP-38 style](https://github.com/bitcoin/bips/blob/master/bip-0038.mediawiki) 'master key -> child key' model.
+[BIP-32 style](https://github.com/bitcoin/bips/blob/master/bip-0032.mediawiki) 'master key -> child key' model.
 
 There are two implementations of `NodeClient` within the code, the main version being the `HTTPNodeClient` found within `wallet/src/client.rs` and
 the seconds a test client that communicates with an in-process instance of a chain. The NodeClient isolates all network calls, so upgrading wallet

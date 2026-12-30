@@ -16,7 +16,7 @@
 //! Changes from V3:
 //! /#### Top-Level Slate Struct
 
-//! * The `version_info` struct is removed, and is replaced with `ver`, which has the format "[version]:[block header version]"
+//! * The `version_info` struct is removed, and is replaced with `ver`, which has the format `[version]:[block header version]`
 //! * `sta` is added, with possible values S1|S2|S3|I1|I2|I3|NA
 //! * `num_participants` is renamed to `num_parts`
 //! * `num_parts` may be omitted from the slate. If omitted its value is assumed to be 2.
