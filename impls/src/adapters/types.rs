@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::libwallet::SlateState::{Invoice2, Invoice3, Standard1, Standard2, Standard3};
 use crate::libwallet::{Error, Slate, SlateVersion, VersionedSlate};
 
 use async_trait::async_trait;
@@ -135,11 +136,20 @@ pub trait HttpSlateSender: Send + Sync {
 
 		trace!("slate_value: {}", slate_value);
 		if let Ok(slate_value) = serde_json::to_string(&slate_value) {
-			let slate = Slate::deserialize_upgrade(&slate_value).map_err(|e| {
+			let reply = Slate::deserialize_upgrade(&slate_value).map_err(|e| {
 				error!("Error deserializing response slate: {}", e);
 				Error::SlateDeser
 			})?;
-			Ok(slate)
+			let valid_state = matches!(
+				(&slate.state, finalize, &reply.state),
+				(Standard1, false, Standard2)
+					| (Standard2, true, Standard3)
+					| (Invoice2, true, Invoice3)
+			);
+			if reply.id != slate.id || !valid_state {
+				return Err(Error::SlateState);
+			}
+			Ok(reply)
 		} else {
 			error!("Error deserializing response slate: {}", slate_value);
 			Err(Error::SlateDeser)
@@ -181,7 +191,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn slate_delivery_errors() {
-		let slate = Slate::blank(2, false);
+		let mut slate = Slate::blank(2, false);
 		let no_reply = Error::TorPossiblySent("no reply".into());
 		let version =
 			r#"{"result":{"Ok":{"foreign_api_version":2,"supported_slate_versions":["V4"]}}}"#;
@@ -198,6 +208,31 @@ mod tests {
 			let error = sender.send(&slate, false).await.unwrap_err();
 			assert_eq!(matches!(error, Error::TorNotSent(_)), not_sent);
 			assert!(sender.0.lock().unwrap().is_empty());
+		}
+
+		for (state, finalize, expected) in [
+			(Standard1, false, Standard2),
+			(Standard2, true, Standard3),
+			(Invoice2, true, Invoice3),
+		] {
+			slate.state = state;
+			let send = async |reply: &Slate| {
+				let res = json!({"result": {"Ok": reply}});
+				let sender = Sender(Mutex::new(post(Ok(res.to_string()))));
+				sender.send(&slate, finalize).await
+			};
+			let mut reply = Slate::blank(2, false);
+			reply.state = expected.clone();
+			assert!(matches!(send(&reply).await, Err(Error::SlateState)));
+			assert!(matches!(send(&slate).await, Err(Error::SlateState)));
+			reply.id = slate.id;
+			send(&reply).await.unwrap();
+			for state in [Standard2, Standard3, Invoice3] {
+				if state != expected {
+					reply.state = state;
+					assert!(matches!(send(&reply).await, Err(Error::SlateState)));
+				}
+			}
 		}
 	}
 }
