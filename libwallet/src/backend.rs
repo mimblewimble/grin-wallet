@@ -657,7 +657,11 @@ where
 		let mut tx_f = File::open(tx_file)?;
 		let mut content = String::new();
 		tx_f.read_to_string(&mut content)?;
-		let tx_bin = grin_util::from_hex(&content).map_err(Error::GenericError)?;
+		let invalid_hex = || Error::StoredTx("Invalid transaction hex".into());
+		if !content.is_ascii() {
+			return Err(invalid_hex());
+		}
+		let tx_bin = grin_util::from_hex(&content).map_err(|_| invalid_hex())?;
 		Ok(Some(
 			ser::deserialize(
 				&mut &tx_bin[..],
