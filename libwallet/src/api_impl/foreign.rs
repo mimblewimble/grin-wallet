@@ -183,6 +183,8 @@ where
 {
 	const LEGACY_LATE_LOCK_ERROR: &str = "Restart the legacy late-lock send";
 	let mut stored_cutoff: Option<u64> = None;
+	let mut issued = false;
+	let mut older_invoice = false;
 	for entry in w.tx_log_iter()? {
 		let entry = entry?;
 		if entry.tx_slate_id == Some(slate.id)
@@ -190,6 +192,13 @@ where
 				entry.tx_type,
 				TxLogEntryType::TxSent | TxLogEntryType::TxReceived
 			) {
+			if entry.tx_type == TxLogEntryType::TxReceived {
+				match entry.tx_slate_state {
+					Some(SlateState::Invoice1 | SlateState::Invoice2) => issued = true,
+					None => older_invoice |= entry.kernel_excess.is_none(),
+					_ => {}
+				}
+			}
 			stored_cutoff = stored_cutoff
 				.into_iter()
 				.chain(entry.ttl_cutoff_height.filter(|height| *height != 0))
@@ -209,6 +218,15 @@ where
 			return Err(err);
 		}
 	};
+	// An interrupted receive can also lack a kernel
+	issued |= older_invoice
+		&& match context.calculated_excess {
+			Some(_) => {
+				context.initial_sec_key != context.sec_key
+					&& context.initial_sec_nonce != context.sec_nonce
+			}
+			None => context.input_ids.is_empty() && context.late_lock_args.is_none(),
+		};
 	if sl.state == SlateState::Standard2 && context.ttl_cutoff_height.is_none() {
 		if let Some(args) = context.late_lock_args.as_ref() {
 			if args.ttl_blocks.is_some() {
@@ -234,15 +252,6 @@ where
 
 	if sl.state == SlateState::Invoice2 {
 		// Only an invoice issued by this wallet can be finalized.
-		let issued = updater::retrieve_txs(w, None, Some(sl.id), None, None, false)?
-			.iter()
-			.any(|t| {
-				t.tx_type == TxLogEntryType::TxReceived
-					&& matches!(
-						t.tx_slate_state,
-						Some(SlateState::Invoice1) | Some(SlateState::Invoice2)
-					)
-			});
 		if !issued {
 			return Err(Error::SlateState);
 		}
@@ -261,6 +270,11 @@ where
 		sl.state = SlateState::Invoice3;
 		sl.amount = 0;
 	} else if sl.state == SlateState::Standard2 {
+		// Neither invoice role can finalize a standard send
+		if issued || context.calculated_excess.is_some() {
+			return Err(Error::SlateState);
+		}
+
 		let keychain = w.keychain(keychain_mask)?;
 		let parent_key_id = context.parent_key_id.clone();
 

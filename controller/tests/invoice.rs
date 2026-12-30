@@ -22,7 +22,7 @@ use grin_wallet_libwallet as libwallet;
 use std::path::PathBuf;
 
 use impls::test_framework::{self, LocalWalletClient};
-use libwallet::{InitTxArgs, IssueInvoiceTxArgs, SlateState};
+use libwallet::{InitTxArgs, IssueInvoiceTxArgs, SlateState, TxLogEntry, TxLogEntryType};
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
@@ -162,13 +162,20 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	api1.tx_lock_outputs(mask1, &slate)?;
 	assert_eq!(slate.state, SlateState::Invoice2);
 
+	let mut invalid = slate.clone();
+	invalid.state = SlateState::Standard2;
+	for (api, mask) in [(&api1, mask1), (&api2, mask2)] {
+		let err = api.finalize_tx(mask, &invalid).unwrap_err();
+		assert_eq!(err, libwallet::Error::SlateState);
+	}
+
 	assert_eq!(
 		api2.tx_lock_outputs(mask2, &slate),
 		Err(libwallet::Error::SlateState)
 	);
 	let (_, txs) = api2.retrieve_txs(mask2, false, None, None, None)?;
 	assert_eq!(txs.len(), 1);
-	assert_eq!(txs[0].tx_type, libwallet::TxLogEntryType::TxReceived);
+	assert_eq!(txs[0].tx_type, TxLogEntryType::TxReceived);
 
 	// wallet 2 finalizes and posts
 	wallet::controller::foreign_single_use(
@@ -212,73 +219,71 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 		wallet1_info.last_confirmed_height, _bh
 	);
 
-	// Test self-sending
-	// Wallet 1 initiates an invoice transaction, requesting payment
-	let args = IssueInvoiceTxArgs {
-		amount: reward * 2,
-		..Default::default()
-	};
-	slate = api1.issue_invoice_tx(mask1, args)?;
-	// Wallet 1 receives the invoice transaction
-	let args = InitTxArgs {
-		src_acct_name: None,
-		amount: slate.amount,
-		minimum_confirmations: 2,
-		max_outputs: 500,
-		num_change_outputs: 1,
-		selection_strategy_is_use_all: true,
-		..Default::default()
-	};
-	println!("Self invoice slate init: {}", slate);
-	slate = api1.process_invoice_tx(mask1, &slate, args)?;
-	api1.tx_lock_outputs(mask1, &slate)?;
+	// Older wallets didn't store the slate state
+	for self_invoice in [true, false] {
+		let (issuer, wallet, mask) = if self_invoice {
+			(&api1, &wallet1, mask1)
+		} else {
+			(&api2, &wallet2, mask2)
+		};
+		let args = IssueInvoiceTxArgs {
+			amount: reward * 2,
+			..Default::default()
+		};
+		let invoice = issuer.issue_invoice_tx(mask, args)?;
+		assert_eq!(invoice.state, SlateState::Invoice1);
+		{
+			wallet_inst!(wallet, w);
+			let parent = w.parent_key_id();
+			let mut tx = w.get_tx_log_entry(&invoice.id, &parent)?.unwrap();
+			tx.tx_slate_state = None;
+			let mut batch = w.batch(mask)?;
+			batch.save_tx_log_entry(tx, &parent)?;
+			batch.commit()?;
+		}
 
-	println!("Self invoice slate after process: {}", slate);
+		let args = InitTxArgs {
+			amount: invoice.amount,
+			minimum_confirmations: 2,
+			..Default::default()
+		};
+		let paid = api1.process_invoice_tx(mask1, &invoice, args)?;
+		api1.tx_lock_outputs(mask1, &paid)?;
+		assert_eq!(paid.state, SlateState::Invoice2);
 
-	// wallet 1 finalizes and posts
-	wallet::controller::foreign_single_use(
-		wallet1.clone(),
-		PathBuf::from(test_dir),
-		mask1_i.clone(),
-		|api| {
-			// Wallet 2 receives the invoice transaction
-			slate = api.finalize_tx(&slate, false)?;
-			Ok(())
-		},
-	)?;
-
-	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 3, false);
-
-	// Wallet 2 initiates an invoice transaction, requesting payment
-	let args = IssueInvoiceTxArgs {
-		amount: reward * 2,
-		..Default::default()
-	};
-	slate = api2.issue_invoice_tx(mask2, args)?;
-	assert_eq!(slate.state, SlateState::Invoice1);
-
-	// Wallet 1 receives the invoice transaction
-	let args = InitTxArgs {
-		src_acct_name: None,
-		amount: slate.amount,
-		minimum_confirmations: 2,
-		max_outputs: 500,
-		num_change_outputs: 1,
-		selection_strategy_is_use_all: true,
-		..Default::default()
-	};
-	slate = api1.process_invoice_tx(mask1, &slate, args)?;
-	api1.tx_lock_outputs(mask1, &slate)?;
-	assert_eq!(slate.state, SlateState::Invoice2);
-
-	// Wallet 2 receives and finalizes via owner API
-	slate = api2.finalize_tx(mask2, &slate)?;
-	assert_eq!(slate.state, SlateState::Invoice3);
+		if self_invoice {
+			wallet::controller::foreign_single_use(
+				wallet1.clone(),
+				PathBuf::from(test_dir),
+				mask1_i.clone(),
+				|api| {
+					slate = api.finalize_tx(&paid, false)?;
+					Ok(())
+				},
+			)?;
+		} else {
+			// An interrupted receive doesn't make the payer the issuer
+			{
+				wallet_inst!(wallet1, w);
+				let parent = w.parent_key_id();
+				let mut batch = w.batch(mask1)?;
+				let id = batch.next_tx_log_id(&parent)?;
+				let mut tx = TxLogEntry::new(parent.clone(), TxLogEntryType::TxReceived, id);
+				tx.tx_slate_id = Some(paid.id);
+				batch.save_tx_log_entry(tx, &parent)?;
+				batch.commit()?;
+			}
+			assert_eq!(
+				api1.finalize_tx(mask1, &paid).unwrap_err(),
+				libwallet::Error::SlateState
+			);
+			slate = issuer.finalize_tx(mask, &paid)?;
+		}
+		assert_eq!(slate.state, SlateState::Invoice3);
+		test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 3, false)?;
+	}
 
 	// test that payee can only cancel once
-	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 3, false);
-	_bh += 3;
-
 	// Wallet 2 initiates an invoice transaction, requesting payment
 	let args = IssueInvoiceTxArgs {
 		amount: reward * 2,
