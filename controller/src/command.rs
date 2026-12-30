@@ -1543,10 +1543,9 @@ where
 	K: keychain::Keychain + 'static,
 {
 	let id = args.id;
-	let Some(slate) = owner_api.get_stored_tx(keychain_mask, Some(id), None)? else {
-		error!("No stored transaction for id {id}. Not reposting.");
-		return Ok(());
-	};
+	let slate = owner_api
+		.get_stored_tx(keychain_mask, Some(id), None)?
+		.ok_or(libwallet::Error::TransactionBuildingNotCompleted(id))?;
 	let tx = slate.tx_or_err()?;
 
 	owner_api.refresh_from_node(keychain_mask)?;
@@ -1557,13 +1556,10 @@ where
 			libwallet::retrieve_txs(w, None, Some(slate.id), None, None, false)?,
 		)
 	};
-	let Some(log) = entries
+	let log = entries
 		.iter()
 		.find(|t| t.parent_key_id == parent && t.id == id)
-	else {
-		error!("Transaction with id {id} does not exist. Not reposting.");
-		return Ok(());
-	};
+		.ok_or_else(|| libwallet::Error::TransactionDoesntExist(id.to_string()))?;
 	let finalized = tx
 		.kernels()
 		.first()
@@ -1587,14 +1583,11 @@ where
 	}
 
 	if !finalized {
-		error!("Transaction with id {id} has not been finalized.");
-		return Ok(());
+		return Err(libwallet::Error::TransactionBuildingNotCompleted(id).into());
 	}
 	check_repost(owner_api, tx, log, &entries)?;
-	match owner_api.post_tx(keychain_mask, &slate, args.fluff) {
-		Ok(()) => info!("Reposted transaction with id {id}"),
-		Err(e) => error!("Could not repost transaction with id {id}. Reason: {e}"),
-	}
+	owner_api.post_tx(keychain_mask, &slate, args.fluff)?;
+	info!("Reposted transaction with id {id}");
 	Ok(())
 }
 

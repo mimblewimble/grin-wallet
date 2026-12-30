@@ -320,9 +320,23 @@ fn command_line_test_impl(test_dir: &str) -> Result<(), grin_wallet_controller::
 	let (refreshed, txs) = api1.retrieve_txs(mask1, true, None, None, None)?;
 	assert!(refreshed);
 	assert_eq!(txs.len(), bh as usize);
-	for t in txs {
+	for t in &txs {
 		assert!(t.kernel_excess.is_some());
 	}
+
+	let sent = txs
+		.iter()
+		.find(|t| t.tx_type == TxLogEntryType::TxSent && t.confirmed)
+		.unwrap();
+	let id = sent.id.to_string();
+	let mut args = vec!["grin-wallet", "-p", "password1", "-a", "mining"];
+	args.extend(["repost", "-i", &id]);
+	assert_eq!(
+		execute_command(&app, test_dir, "wallet1", &client1, args),
+		Err(grin_wallet_controller::Error::LibWallet(
+			grin_wallet_libwallet::Error::TransactionAlreadyConfirmed
+		))
+	);
 
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 10, false);
 	bh += 10;

@@ -231,6 +231,19 @@ fn file_repost_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error>
 		Err(wallet::Error::LibWallet(libwallet::Error::StoredTx(_)))
 	));
 	assert!(!std::path::Path::new(&dump).exists());
+	let mut unfinished = stored_tx_slate.tx_or_err()?.clone();
+	unfinished.body.kernels[0].excess_sig = core::core::TxKernel::empty().excess_sig;
+	assert_eq!(
+		repost_tx(&unfinished, None),
+		Err(wallet::Error::LibWallet(
+			libwallet::Error::TransactionBuildingNotCompleted(txs[0].id)
+		))
+	);
+	repost_tx(&unfinished, Some(dump.clone())).unwrap();
+	assert_eq!(
+		std::fs::read(dump).unwrap(),
+		serde_json::to_vec(&unfinished).unwrap()
+	);
 	repost_tx(stored_tx_slate.tx_or_err()?, None).unwrap();
 	bh += 1;
 
@@ -358,28 +371,53 @@ fn unexpired_self_invoice() {
 	invoice_repost("test_output/valid_repost", "issuer", 2).unwrap();
 }
 
+fn self_send(api: &TestOwner) -> Result<uuid::Uuid, libwallet::Error> {
+	api.create_account_path(None, "recipient")?;
+	let args = InitTxArgs {
+		amount: core::consensus::REWARD,
+		minimum_confirmations: 1,
+		..Default::default()
+	};
+	let slate = api.send_to_account(None, args, "recipient", false, false, false)?;
+	Ok(slate.id)
+}
+
+#[test]
+fn repost_node_error() {
+	let result = run_repost("test_output/repost_node_error", |api, _| {
+		let id = self_send(api)?;
+		// Disconnect the node only for posting
+		api.updater_running.store(true, Ordering::Relaxed);
+		libwallet::wallet_lock!(api.wallet_inst, w);
+		let (disconnected, receiver) = std::sync::mpsc::channel();
+		drop(receiver);
+		*w.w2n_client().proxy_tx.lock() = disconnected;
+		Ok(id)
+	});
+	assert_eq!(
+		result,
+		Err(wallet::Error::LibWallet(libwallet::Error::ClientCallback(
+			"post_tx send".into()
+		)))
+	);
+}
+
 #[test]
 fn cancelled_self_send() {
 	let result = run_repost("test_output/cancelled_repost", |api, _| {
-		api.create_account_path(None, "recipient")?;
-		let args = InitTxArgs {
-			amount: core::consensus::REWARD,
-			minimum_confirmations: 1,
-			..Default::default()
-		};
-		let slate = api.send_to_account(None, args, "recipient", false, false, false)?;
+		let id = self_send(api)?;
 		// Older wallets could cancel just the sending side
 		{
 			libwallet::wallet_lock!(api.wallet_inst, w);
 			let parent = w.parent_key_id();
-			let mut sent = w.get_tx_log_entry(&slate.id, &parent)?.unwrap();
+			let mut sent = w.get_tx_log_entry(&id, &parent)?.unwrap();
 			sent.tx_type = TxLogEntryType::TxSentCancelled;
 			let mut batch = w.batch(None)?;
 			batch.save_tx_log_entry(sent, &parent)?;
 			batch.commit()?;
 		}
 		api.set_active_account(None, "recipient")?;
-		Ok(slate.id)
+		Ok(id)
 	});
 	assert!(matches!(
 		result,
