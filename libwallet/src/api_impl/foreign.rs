@@ -100,21 +100,24 @@ where
 			t.tx_type == TxLogEntryType::TxSent && t.parent_key_id == context.parent_key_id
 		});
 
-		// Check if incoming slate for self-send is not ours.
-		if sent.is_some() {
-			let (key, nonce) = context.get_public_keys(keychain.secp());
-			if !slate
-				.participant_data
-				.iter()
-				.any(|p| p.public_blind_excess == key && p.public_nonce == nonce)
-			{
-				return Err(Error::SlateState);
-			}
+		// Check that the slate matches our self-send
+		let (key, nonce) = context.get_public_keys(keychain.secp());
+		if context.calculated_excess.is_some()
+			|| slate.amount != context.amount
+			|| !matches!(
+				slate.participant_data.as_slice(),
+				[p] if p.public_blind_excess == key && p.public_nonce == nonce
+			) {
+			return Err(Error::SlateState);
 		}
 
 		log_cutoff = context.auto_cancel_height(&ret_slate, sent);
 		ret_slate.ttl_cutoff_height =
 			Context::cutoff_height(log_cutoff, ret_slate.ttl_cutoff_height).unwrap_or(0);
+	} else if tx.iter().any(|t| t.tx_type == TxLogEntryType::TxSent)
+		&& !tx.iter().any(|t| t.tx_type == TxLogEntryType::TxReceived)
+	{
+		return Err(Error::SlateState);
 	}
 	let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
 	let height = check_ttl_for_parent(w, &parent_key_id, ret_slate.ttl_cutoff_height, None)?;
