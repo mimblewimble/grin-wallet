@@ -964,6 +964,26 @@ fn slatepack_decrypt_rejects_malformed_plaintexts() -> Result<(), Error> {
 }
 
 #[test]
+fn slatepack_decrypt_rejects_passphrase() -> Result<(), Error> {
+	use age::secrecy::SecretString;
+	use grin_core::global;
+
+	global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
+	let (ed_sec_key, _) = slatepack_test_decryption_key();
+	let encryptor = age::Encryptor::with_user_passphrase(SecretString::new("test".into()));
+	let mut slatepack = Slatepack {
+		mode: 1,
+		payload: encryptor.wrap_output(Vec::new())?.finish()?,
+		..Slatepack::default()
+	};
+	assert!(matches!(
+		slatepack.try_decrypt_payload(Some(&ed_sec_key)),
+		Err(Error::SlatepackDeser(_))
+	));
+	Ok(())
+}
+
+#[test]
 fn index_bounds() {
 	for index in [0, SlatepackAddressIndex::MAX] {
 		assert_eq!(SlatepackAddressIndex(index).check().unwrap().value(), index);
