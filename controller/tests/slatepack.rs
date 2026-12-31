@@ -599,6 +599,12 @@ fn slatepack_api_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 			context.payment_proof_derivation_index,
 			Some(SlatepackAddressIndex(expected))
 		);
+		if slate.state == libwallet::SlateState::Invoice1 {
+			let tx = w
+				.get_tx_log_entry(&slate.id, &context.parent_key_id)?
+				.unwrap();
+			assert_eq!(tx.address_index, context.payment_proof_derivation_index);
+		}
 	}
 	api1.set_active_account(mask1, "default")?;
 	let invoice = api1.issue_invoice_tx(
