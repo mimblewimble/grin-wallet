@@ -327,20 +327,37 @@ mod tests {
 				.timeout(Duration::from_secs(5))
 				.build()
 				.unwrap(),
-			resp_limit: 27,
+			resp_limit: 3,
+		};
+		let fixed = |body: &str| format!("Content-Length: {}\r\n\r\n{body}", body.len());
+		let chunked = |a: &str, b: &str| {
+			format!(
+				"Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\n\r\n",
+				a.len(),
+				b.len()
+			)
 		};
 		for (status, body, expected) in [
+			("200 OK", fixed("{}"), Ok(serde_json::json!({}))),
+			("200 OK", fixed("[1]"), Ok(serde_json::json!([1]))),
+			("200 OK", chunked("[", "1]"), Ok(serde_json::json!([1]))),
 			(
 				"200 OK",
-				"{ long_value: 100000000000 }",
+				fixed("[10]"),
 				Err(Error::ResponseError(
-					"Response with length 28 exceeds size limit 27".to_string(),
+					"Response with length 4 exceeds size limit 3".into(),
 				)),
 			),
-			("200 OK", "{}", Ok(serde_json::json!({}))),
+			(
+				"200 OK",
+				chunked("[1", "0]"),
+				Err(Error::ResponseError(
+					"Response exceeds size limit (3)".into(),
+				)),
+			),
 			(
 				"401 Unauthorized",
-				"<html>Unauthorized</html>",
+				fixed("<html>Unauthorized</html>"),
 				Err(Error::ResponseError("HTTP 401 Unauthorized".into())),
 			),
 		] {
@@ -354,12 +371,7 @@ mod tests {
 						break;
 					}
 				}
-				let response = format!(
-					"HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-					status,
-					body.len(),
-					body
-				);
+				let response = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{body}");
 				stream.write_all(response.as_bytes()).await.unwrap();
 			});
 			assert_eq!(
