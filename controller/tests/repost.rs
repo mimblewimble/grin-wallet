@@ -334,6 +334,8 @@ fn run_repost(
 			result
 		},
 	);
+	drop(api);
+	drop(chain);
 	clean_output_dir(dir);
 	result
 }
