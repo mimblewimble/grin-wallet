@@ -15,8 +15,6 @@
 //! High level JSON/HTTP client API
 
 use crate::util::to_base64;
-
-use futures::StreamExt;
 use lazy_static::lazy_static;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::{ClientBuilder, Method, Proxy, RequestBuilder};
@@ -258,7 +256,7 @@ impl Client {
 	}
 
 	async fn send_request_async(&self, req: RequestBuilder) -> Result<String, Error> {
-		let resp = req
+		let mut resp = req
 			.send()
 			.await
 			.map_err(|e| Error::RequestError(format!("Cannot make request: {}", e)))?;
@@ -277,12 +275,11 @@ impl Client {
 		}
 
 		let mut body = Vec::new();
-		let mut stream = resp.bytes_stream();
-
-		while let Some(chunk) = stream.next().await {
-			let chunk =
-				chunk.map_err(|e| Error::ResponseError(format!("Cannot parse response: {}", e)))?;
-
+		while let Some(chunk) = resp
+			.chunk()
+			.await
+			.map_err(|e| Error::ResponseError(format!("Cannot parse response: {}", e)))?
+		{
 			if body.len().saturating_add(chunk.len()) > self.resp_limit {
 				return Err(Error::ResponseError(format!(
 					"Response exceeds size limit ({})",
