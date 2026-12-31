@@ -17,6 +17,9 @@ tls_certificate_file = "/path/to/my/cerificate/fullchain.pem"
 tls_certificate_key =  "/path/to/my/cerificate/privkey.pem"
 ```
 
+If TLS is configured, `grin-wallet owner_api` now requires HTTPS.
+Update existing clients accordingly.
+
 If you have Stratum server enabled (you run a miner) make sure that wallet listener URL starts with `https` in node config (by default `~/.grin/grin-server.toml`):
 
 ```toml
