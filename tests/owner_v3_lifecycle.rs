@@ -141,15 +141,7 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 				&client1,
 				arg_vec.clone(),
 				config_no_secret,
-				|wallet_inst| {
-					let mut wallet_proxy = p.lock();
-					wallet_proxy.add_wallet(
-						"wallet1",
-						client1.get_send_instance(),
-						wallet_inst,
-						None,
-					);
-				},
+				|_| {},
 			)
 			.unwrap_err();
 			assert!(matches!(
