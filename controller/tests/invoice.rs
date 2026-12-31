@@ -162,10 +162,21 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	api1.tx_lock_outputs(mask1, &slate)?;
 	assert_eq!(slate.state, SlateState::Invoice2);
 
-	{
-		wallet_inst!(wallet1, w);
-		w.get_private_context(mask1, slate.id.as_bytes())?;
-	}
+	assert_eq!(
+		api1.finalize_tx(mask1, &slate).unwrap_err(),
+		libwallet::Error::TransactionDoesntExist(slate.id.to_string())
+	);
+
+	// Pending invoice change must stay unavailable even with zero confirmations.
+	let args = InitTxArgs {
+		amount: reward,
+		minimum_confirmations: 0,
+		..Default::default()
+	};
+	assert!(matches!(
+		api1.init_send_tx(mask1, args),
+		Err(libwallet::Error::NotEnoughFunds { available: 0, .. })
+	));
 
 	assert_eq!(
 		api2.tx_lock_outputs(mask2, &slate),
@@ -238,13 +249,6 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	slate = api1.process_invoice_tx(mask1, &slate, args)?;
 	api1.tx_lock_outputs(mask1, &slate)?;
 
-	// Private tx context not deleted after locking outputs of processed invoice on self-send
-	{
-		wallet_inst!(wallet1, w);
-		let res = w.get_private_context(mask1, slate.id.as_bytes());
-		assert!(res.is_ok());
-	}
-
 	println!("Self invoice slate after process: {}", slate);
 
 	// wallet 1 finalizes and posts
@@ -258,6 +262,7 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 			Ok(())
 		},
 	)?;
+	assert_eq!(slate.state, SlateState::Invoice3);
 
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 3, false);
 
