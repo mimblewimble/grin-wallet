@@ -169,6 +169,7 @@ where
 {
 	const LEGACY_LATE_LOCK_ERROR: &str = "Restart the legacy late-lock send";
 	let mut stored_cutoff: Option<u64> = None;
+	let mut has_received = false;
 	for entry in w.tx_log_iter()? {
 		let entry = entry?;
 		if entry.tx_slate_id == Some(slate.id)
@@ -176,6 +177,7 @@ where
 				entry.tx_type,
 				TxLogEntryType::TxSent | TxLogEntryType::TxReceived
 			) {
+			has_received |= entry.tx_type == TxLogEntryType::TxReceived;
 			stored_cutoff = stored_cutoff
 				.into_iter()
 				.chain(entry.ttl_cutoff_height.filter(|height| *height != 0))
@@ -184,6 +186,9 @@ where
 		if entry.tx_slate_id == Some(slate.id) && entry.tx_type.is_cancelled() {
 			return Err(Error::TransactionWasCancelled(slate.id.to_string()));
 		}
+	}
+	if slate.state == SlateState::Invoice2 && !has_received {
+		return Err(Error::TransactionDoesntExist(slate.id.to_string()));
 	}
 	let mut sl = slate.clone();
 	let mut context = match w.get_private_context(keychain_mask, sl.id.as_bytes()) {

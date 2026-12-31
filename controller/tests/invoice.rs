@@ -162,11 +162,9 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	api1.tx_lock_outputs(mask1, &slate)?;
 	assert_eq!(slate.state, SlateState::Invoice2);
 
-	// Private tx context not saved after locking outputs of processed invoice
 	{
 		wallet_inst!(wallet1, w);
-		let res = w.get_private_context(mask1, slate.id.as_bytes());
-		assert!(res.is_err());
+		w.get_private_context(mask1, slate.id.as_bytes())?;
 	}
 
 	assert_eq!(
