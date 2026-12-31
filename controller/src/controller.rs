@@ -136,7 +136,8 @@ where
 	let api_secret = api_secret.unwrap_or("".to_string());
 	if api_secret.is_empty() {
 		return Err(Error::GenericError(
-			"Can not launch Owner API without secret.".into(),
+			"Cannot start Owner API without a secret. Check api_secret_path in grin-wallet.toml."
+				.into(),
 		));
 	}
 	let api_basic_auth = "Basic ".to_string() + &to_base64(&("grin:".to_string() + &api_secret));
@@ -186,7 +187,7 @@ where
 	let socket_addr: SocketAddr = addr.parse().expect("unable to parse socket address");
 	let api_thread = apis
 		.start(socket_addr, router, tls_config, api_chan)
-		.map_err(|_| Error::GenericError("API thread failed to start".to_string()))?;
+		.map_err(|e| Error::GenericError(format!("Failed to start Owner API: {e}")))?;
 	warn!("{protocol} Owner listener started.");
 	let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
 	let shutdown = api_shutdown(stop_tx, None, finished_rx, None);

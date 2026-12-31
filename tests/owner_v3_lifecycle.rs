@@ -63,12 +63,11 @@ fn owner_api_missing_certificate() {
 	});
 	let result = rx.recv_timeout(Duration::from_secs(10)).unwrap();
 	clean_output_dir(test_dir);
-	assert_eq!(
+	assert!(matches!(
 		result.unwrap_err(),
-		grin_wallet_controller::Error::LibWallet(grin_wallet_libwallet::Error::GenericError(
-			"API thread failed to start".into()
-		))
-	);
+		grin_wallet_controller::Error::LibWallet(grin_wallet_libwallet::Error::GenericError(msg))
+			if msg.contains("missing.crt")
+	));
 }
 
 #[test]
@@ -152,11 +151,12 @@ fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
 					);
 				},
 			)
-			.err();
-			assert!(err.is_some());
-			assert!(
-				format!("{}", err.unwrap()).contains("Can not launch Owner API without secret.")
-			);
+			.unwrap_err();
+			assert!(matches!(
+				err,
+				grin_wallet_controller::Error::LibWallet(grin_wallet_libwallet::Error::GenericError(msg))
+					if msg.contains("api_secret_path")
+			));
 
 			execute_command_no_setup(
 				&app,
