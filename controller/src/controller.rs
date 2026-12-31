@@ -43,12 +43,12 @@ use grin_wallet_libwallet::slatepack::SlatepackAddressIndex;
 
 use easy_jsonrpc_mw;
 use easy_jsonrpc_mw::{Handler, MaybeReply};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::{Body, Incoming};
 use hyper::header::HeaderValue;
 use hyper::{Request, Response, StatusCode};
 use qr_code::QrCode;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json;
 use std::collections::HashMap;
 use std::convert::TryFrom;
@@ -744,7 +744,7 @@ where
 		mask: Arc<Mutex<Option<SecretKey>>>,
 		running_foreign: bool,
 		api: Arc<Owner<L, C, K>>,
-	) -> Result<serde_json::Value, Error> {
+	) -> Result<serde_json::Value, RequestError> {
 		let mut val: serde_json::Value = parse_body(req, OWNER_REQUEST_LIMIT).await?;
 		let mut is_init_secure_api = OwnerV3Helpers::is_init_secure_api(&val);
 		let mut was_encrypted = false;
@@ -815,7 +815,7 @@ where
 		mask: Arc<Mutex<Option<SecretKey>>>,
 		running_foreign: bool,
 		api: Arc<Owner<L, C, K>>,
-	) -> Result<Response<ApiBody>, Error> {
+	) -> Result<Response<ApiBody>, RequestError> {
 		let res = Self::call_api(req, key, mask, running_foreign, api).await?;
 		Ok(json_response_pretty(&res))
 	}
@@ -889,7 +889,7 @@ where
 	async fn call_api(
 		req: Request<Incoming>,
 		api: Foreign<'static, L, C, K>,
-	) -> Result<serde_json::Value, Error> {
+	) -> Result<serde_json::Value, RequestError> {
 		let val: serde_json::Value = parse_body(req, FOREIGN_REQUEST_LIMIT).await?;
 		let reply =
 			tokio::task::spawn_blocking(move || <dyn ForeignRpc>::handle_request(&api, val))
@@ -911,7 +911,7 @@ where
 		wallet: grin_wallet_libwallet::WalletHandle<'static, L, C, K>,
 		config_path: ConfigPath,
 		test_mode: bool,
-	) -> Result<Response<ApiBody>, Error> {
+	) -> Result<Response<ApiBody>, RequestError> {
 		let api = Foreign::new(wallet, config_path, mask, Some(check_middleware), test_mode);
 		let res = Self::call_api(req, api).await?;
 		Ok(json_response_pretty(&res))
@@ -958,9 +958,16 @@ where
 	}
 }
 
-fn create_error_response(e: Error) -> Response<ApiBody> {
+type RequestError = Box<dyn std::error::Error + Send + Sync>;
+
+fn create_error_response(e: RequestError) -> Response<ApiBody> {
+	let status = if e.is::<LengthLimitError>() {
+		StatusCode::PAYLOAD_TOO_LARGE
+	} else {
+		StatusCode::INTERNAL_SERVER_ERROR
+	};
 	Response::builder()
-		.status(StatusCode::INTERNAL_SERVER_ERROR)
+		.status(status)
 		.header("access-control-allow-origin", "*")
 		.header(
 			"access-control-allow-headers",
@@ -1003,24 +1010,20 @@ fn response<T: Into<ApiBody>>(status: StatusCode, text: T) -> Response<ApiBody> 
 	builder.body(text.into()).unwrap()
 }
 
-async fn parse_body<T>(req: Request<Incoming>, limit: usize) -> Result<T, Error>
+async fn parse_body<B>(req: Request<B>, limit: usize) -> Result<serde_json::Value, RequestError>
 where
-	for<'de> T: Deserialize<'de> + Send + 'static,
+	B: Body,
+	B::Error: std::fmt::Display,
 {
 	let body_req = req
 		.into_body()
-		.collect()
-		.await
-		.map_err(|e| Error::GenericError(format!("Failed to read request: {}", e)))?;
-	let body = Limited::new(body_req, limit)
-		.collect()
-		.await
-		.map_err(|e| Error::GenericError(format!("Failed to read request: {}", e)))?;
+		.map_err(|e| Error::GenericError(format!("Failed to read request: {}", e)));
+	let body = Limited::new(body_req, limit).collect().await?;
 	let raw = body.to_bytes();
 
 	let cursor = Cursor::new(raw);
 	serde_json::from_reader(cursor)
-		.map_err(|e| Error::GenericError(format!("Invalid request body: {}", e)))
+		.map_err(|e| Error::GenericError(format!("Invalid request body: {}", e)).into())
 }
 
 #[cfg(test)]
@@ -1033,6 +1036,18 @@ mod tests {
 	use std::sync::mpsc::channel;
 	use std::time::Duration;
 	use uuid::Uuid;
+
+	#[tokio::test]
+	async fn request_limit() {
+		let body = Full::<hyper::body::Bytes>::from("{}");
+		let value = parse_body(Request::new(body.clone()), 2).await.unwrap();
+		assert_eq!(value, serde_json::json!({}));
+
+		let body = body.with_trailers(async { panic!("read past request limit") });
+		let err = parse_body(Request::new(body), 1).await.unwrap_err();
+		let response = create_error_response(err);
+		assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+	}
 
 	#[test]
 	fn onion_auth() {
