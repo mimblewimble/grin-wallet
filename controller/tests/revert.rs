@@ -140,7 +140,7 @@ fn revert(
 
 	// Send some funds
 	// send to send
-	let args = InitTxArgs {
+	let mut args = InitTxArgs {
 		src_acct_name: None,
 		amount: sent,
 		minimum_confirmations: cm,
@@ -149,7 +149,7 @@ fn revert(
 		selection_strategy_is_use_all: false,
 		..Default::default()
 	};
-	let slate = api1.init_send_tx(mask1, args)?;
+	let slate = api1.init_send_tx(mask1, args.clone())?;
 	// output tx file
 	let send_file = format!("{}/part_tx_1.tx", test_dir);
 	PathToSlate(send_file.into()).put_tx(&slate, false)?;
@@ -157,6 +157,20 @@ fn revert(
 	let slate = client1.send_tx_slate_direct("wallet2", &slate)?;
 	let slate = api1.finalize_tx(mask1, &slate)?;
 	let tx = slate.tx.expect("tx from slate");
+
+	// The self-send expires when the other chain takes over
+	args.ttl_blocks = Some(2);
+	let send = api1.init_send_tx(mask1, args)?;
+	api1.tx_lock_outputs(mask1, &send)?;
+	let reply = client1.send_tx_slate_direct("wallet1", &send)?;
+	let self_send = api1.finalize_tx(mask1, &reply)?.tx.expect("tx from slate");
+	{
+		wallet_inst!(wallet1, w);
+		assert_eq!(
+			libwallet::api_impl::foreign::receive_tx(w, mask1, &send, None, false).unwrap_err(),
+			libwallet::Error::TransactionAlreadyReceived(send.id.to_string())
+		);
+	}
 
 	// Check funds have been received
 	let (refreshed, info) = api2.retrieve_summary_info(mask2, true, 1)?;
@@ -185,7 +199,7 @@ fn revert(
 	let block_with = create_block_for_wallet(
 		&chain,
 		head.clone(),
-		std::slice::from_ref(&tx),
+		&[tx.clone(), self_send],
 		wallet1.clone(),
 		mask1,
 	)?;
@@ -202,6 +216,9 @@ fn revert(
 	let bh = bh + 1;
 
 	// Check funds have been confirmed
+	let (_, entries) = api1.retrieve_txs(mask1, true, None, Some(send.id), None)?;
+	assert_eq!(entries.len(), 2);
+	assert!(entries.iter().all(|t| t.confirmed));
 	let (refreshed, info) = api2.retrieve_summary_info(mask2, true, 1)?;
 	assert!(refreshed);
 	assert_eq!(info.last_confirmed_height, bh);
@@ -233,6 +250,15 @@ fn revert(
 	let bh = bh + 1;
 
 	// Check funds have been reverted
+	api1.scan(mask1, None, false)?;
+	let (refreshed, entries) = api1.retrieve_txs(mask1, true, None, Some(send.id), None)?;
+	assert!(refreshed);
+	assert!(entries
+		.iter()
+		.any(|t| t.tx_type == libwallet::TxLogEntryType::TxSentCancelled));
+	assert!(entries
+		.iter()
+		.any(|t| t.tx_type == libwallet::TxLogEntryType::TxReverted && !t.confirmed));
 	api2.scan(mask2, None, false)?;
 	let (refreshed, info) = api2.retrieve_summary_info(mask2, true, 1)?;
 	assert!(refreshed);

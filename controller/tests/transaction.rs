@@ -107,7 +107,7 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 	let amount = 60_000_000_000;
 	let header_version = core::consensus::header_version(chain.head().unwrap().height).0;
 	let mut slate = Slate::blank(1, false);
-	{
+	let original = {
 		// Do not allow to send 0
 		let error = api1
 			.init_send_tx(
@@ -213,7 +213,8 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 				fee: 26_000_000.into()
 			}
 		);
-	}
+		slate_i
+	};
 
 	// Check transaction log for wallet 1
 	{
@@ -319,6 +320,55 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 		let tx = tx.unwrap();
 		assert!(tx.confirmed);
 		assert!(tx.confirmation_ts.is_some());
+	}
+
+	// Reject conflicting and finalized sends
+	{
+		let args = InitTxArgs {
+			amount: 1,
+			minimum_confirmations: 2,
+			..Default::default()
+		};
+		let send = api1.init_send_tx(mask1, args.clone())?;
+		api1.tx_lock_outputs(mask1, &send)?;
+		let mut other = api2.init_send_tx(mask2, args)?;
+		other.id = send.id;
+
+		wallet::controller::foreign_single_use(
+			wallet1.clone(),
+			PathBuf::from(test_dir),
+			mask1_i.clone(),
+			|api| {
+				let participant = &other.participant_data[0];
+				let mut key = send.clone();
+				key.participant_data[0].public_blind_excess = participant.public_blind_excess;
+				let mut nonce = send.clone();
+				nonce.participant_data[0].public_nonce = participant.public_nonce;
+				let mut changed = send.clone();
+				changed.amount += 1;
+				let mut extra = send.clone();
+				extra.participant_data.push(participant.clone());
+				for invalid in [&other, &key, &nonce, &changed, &extra, &original] {
+					assert_eq!(
+						api.receive_tx(invalid, None, None).unwrap_err(),
+						libwallet::Error::SlateState
+					);
+				}
+				Ok(())
+			},
+		)?;
+
+		// A local receipt does not turn the send into an invoice
+		client1.send_tx_slate_direct("wallet1", &send)?;
+		let mut slate = client1.send_tx_slate_direct("wallet2", &send)?;
+		slate.state = SlateState::Invoice2;
+		assert_eq!(
+			api1.finalize_tx(mask1, &slate).unwrap_err(),
+			libwallet::Error::SlateState
+		);
+
+		api1.cancel_tx(mask1, None, Some(slate.id))?;
+		api2.cancel_tx(mask2, None, Some(slate.id))?;
 	}
 
 	// Estimate fee and locked amount for a transaction

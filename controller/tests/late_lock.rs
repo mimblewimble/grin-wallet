@@ -99,7 +99,7 @@ fn late_lock_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 		late_lock: Some(true),
 		..Default::default()
 	};
-	let slate_i = api1.init_send_tx(mask1, args)?;
+	let slate_i = api1.init_send_tx(mask1, args.clone())?;
 	println!("S1 SLATE: {}", slate_i);
 	let mut slate = client1.send_tx_slate_direct("wallet2", &slate_i)?;
 	println!("S2 SLATE: {}", slate);
@@ -121,6 +121,32 @@ fn late_lock_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	// Reward from mining 11 blocks, minus the amount sent.
 	// Note: We mined the block containing the tx, so fees are effectively refunded.
 	assert_eq!(560_000_000_000, wallet_info.amount_currently_spendable);
+
+	// Late lock records the local receipt before the send
+	for expired in [false, true] {
+		let mut send_args = args.clone();
+		send_args.ttl_blocks = expired.then_some(2);
+		let send = api1.init_send_tx(mask1, send_args)?;
+		client1.send_tx_slate_direct("wallet1", &send)?;
+		let reply = client1.send_tx_slate_direct("wallet2", &send)?;
+		api1.finalize_tx(mask1, &reply)?;
+		if expired {
+			test_framework::award_blocks_to_wallet(&chain, wallet2.clone(), mask2, 2, false)?;
+		} else {
+			api1.cancel_tx(mask1, None, Some(send.id))?;
+		}
+		let (_, txs) = api1.retrieve_txs(mask1, expired, None, Some(send.id), None)?;
+		assert_eq!(txs.len(), 2);
+		assert!(txs.iter().all(|t| matches!(
+			t.tx_type,
+			libwallet::TxLogEntryType::TxSentCancelled
+				| libwallet::TxLogEntryType::TxReceivedCancelled
+		)));
+		let (_, info) = api1.retrieve_summary_info(mask1, false, 1)?;
+		assert_eq!(info.amount_locked, 0);
+	}
+
+	let (_, before_sync) = api1.retrieve_summary_info(mask1, false, 1)?;
 
 	// Make sure outputs are not locked on failed send with arguments.
 	// Fail sending without starting Tor
@@ -152,7 +178,10 @@ fn late_lock_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	// Make sure spendable balance not changed.
 	let (wallet1_refreshed, wallet_info) = api1.retrieve_summary_info(mask1, true, 1)?;
 	assert!(wallet1_refreshed);
-	assert_eq!(560_000_000_000, wallet_info.amount_currently_spendable);
+	assert_eq!(
+		before_sync.amount_currently_spendable,
+		wallet_info.amount_currently_spendable
+	);
 
 	let (wallet2_refreshed, wallet_info) = api2.retrieve_summary_info(mask2, true, 1)?;
 	assert!(wallet2_refreshed);

@@ -89,6 +89,9 @@ where
 	if ret_slate.state != SlateState::Standard1 {
 		return Err(Error::SlateState);
 	}
+
+	let keychain = w.keychain(keychain_mask)?;
+
 	let tx = updater::retrieve_txs(w, None, Some(ret_slate.id), None, None, false)?;
 	let mut log_cutoff = Context::cutoff_height(None, ret_slate.ttl_cutoff_height);
 	if w.has_context(&ret_slate.id)? {
@@ -96,9 +99,25 @@ where
 		let sent = tx.iter().find(|t| {
 			t.tx_type == TxLogEntryType::TxSent && t.parent_key_id == context.parent_key_id
 		});
+
+		// Check that the slate matches our self-send
+		let (key, nonce) = context.get_public_keys(keychain.secp());
+		if context.calculated_excess.is_some()
+			|| slate.amount != context.amount
+			|| !matches!(
+				slate.participant_data.as_slice(),
+				[p] if p.public_blind_excess == key && p.public_nonce == nonce
+			) {
+			return Err(Error::SlateState);
+		}
+
 		log_cutoff = context.auto_cancel_height(&ret_slate, sent);
 		ret_slate.ttl_cutoff_height =
 			Context::cutoff_height(log_cutoff, ret_slate.ttl_cutoff_height).unwrap_or(0);
+	} else if tx.iter().any(|t| t.tx_type == TxLogEntryType::TxSent)
+		&& !tx.iter().any(|t| t.tx_type == TxLogEntryType::TxReceived)
+	{
+		return Err(Error::SlateState);
 	}
 	let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
 	let height = check_ttl_for_parent(w, &parent_key_id, ret_slate.ttl_cutoff_height, None)?;
@@ -113,8 +132,6 @@ where
 	}
 
 	ret_slate.tx = Some(Slate::empty_transaction());
-
-	let keychain = w.keychain(keychain_mask)?;
 
 	let context = tx::add_output_to_slate(
 		w,
@@ -169,6 +186,8 @@ where
 {
 	const LEGACY_LATE_LOCK_ERROR: &str = "Restart the legacy late-lock send";
 	let mut stored_cutoff: Option<u64> = None;
+	let mut issued = false;
+	let mut older_invoice = false;
 	for entry in w.tx_log_iter()? {
 		let entry = entry?;
 		if entry.tx_slate_id == Some(slate.id)
@@ -176,6 +195,13 @@ where
 				entry.tx_type,
 				TxLogEntryType::TxSent | TxLogEntryType::TxReceived
 			) {
+			if entry.tx_type == TxLogEntryType::TxReceived {
+				match entry.tx_slate_state {
+					Some(SlateState::Invoice1 | SlateState::Invoice2) => issued = true,
+					None => older_invoice |= entry.kernel_excess.is_none(),
+					_ => {}
+				}
+			}
 			stored_cutoff = stored_cutoff
 				.into_iter()
 				.chain(entry.ttl_cutoff_height.filter(|height| *height != 0))
@@ -195,6 +221,15 @@ where
 			return Err(err);
 		}
 	};
+	// An interrupted receive can also lack a kernel
+	issued |= older_invoice
+		&& match context.calculated_excess {
+			Some(_) => {
+				context.initial_sec_key != context.sec_key
+					&& context.initial_sec_nonce != context.sec_nonce
+			}
+			None => context.input_ids.is_empty() && context.late_lock_args.is_none(),
+		};
 	if sl.state == SlateState::Standard2 && context.ttl_cutoff_height.is_none() {
 		if let Some(args) = context.late_lock_args.as_ref() {
 			if args.ttl_blocks.is_some() {
@@ -219,6 +254,11 @@ where
 	};
 
 	if sl.state == SlateState::Invoice2 {
+		// Only an invoice issued by this wallet can be finalized.
+		if !issued {
+			return Err(Error::SlateState);
+		}
+
 		// Add our contribution to the offset
 		sl.adjust_offset(&w.keychain(keychain_mask)?, &context)?;
 
@@ -233,6 +273,11 @@ where
 		sl.state = SlateState::Invoice3;
 		sl.amount = 0;
 	} else if sl.state == SlateState::Standard2 {
+		// Neither invoice role can finalize a standard send
+		if issued || context.calculated_excess.is_some() {
+			return Err(Error::SlateState);
+		}
+
 		let keychain = w.keychain(keychain_mask)?;
 		let parent_key_id = context.parent_key_id.clone();
 

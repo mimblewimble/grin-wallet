@@ -17,6 +17,7 @@ extern crate grin_wallet_impls as impls;
 
 use easy_jsonrpc_mw::Handler;
 use grin_core::consensus::REWARD;
+use grin_keychain::Keychain;
 use grin_wallet_api::OwnerRpc;
 use grin_wallet_libwallet as libwallet;
 use impls::test_framework::{self, LocalWalletClient};
@@ -232,6 +233,15 @@ fn transfer(
 					)?;
 					api1.set_active_account(None, source)?;
 					api1.retrieve_summary_info(None, true, 1)?;
+				} else if !invoice && !separate {
+					receiver.set_active_account(None, dest)?;
+					let (_, txs) =
+						receiver.retrieve_txs(None, false, None, Some(slate.id), None)?;
+					let received = txs
+						.iter()
+						.find(|t| t.tx_type == TxLogEntryType::TxReceived)
+						.unwrap();
+					receiver.cancel_tx(None, Some(received.id), None)?;
 				} else {
 					api1.set_active_account(None, source)?;
 					api1.cancel_tx(None, None, Some(slate.id))?;
@@ -341,6 +351,14 @@ fn transfer(
 				let entry = entries.iter().find(|t| t.tx_type == kind).unwrap();
 				assert!(entry.confirmed);
 				assert_eq!(entry.tx_slate_id, Some(slate.id));
+				if !separate {
+					assert_eq!(
+						entry.kernel_excess,
+						Some(slate.tx_or_err()?.kernels()[0].excess)
+					);
+					assert_eq!(entry.tx_slate_state, Some(state.clone()));
+					assert_eq!(entry.stored_tx, Some(format!("{}.grintx", slate.id)));
+				}
 				if kind == TxLogEntryType::TxSent {
 					assert_eq!(entry.fee, Some(slate.fee_fields));
 				}
@@ -661,7 +679,15 @@ fn repair() {
 
 #[test]
 fn late_lock_self_send_proof() -> Result<(), libwallet::Error> {
-	let test_dir = "test_output/late_lock_self_send_proof";
+	self_send_proof("test_output/late_lock_self_send_proof", true)
+}
+
+#[test]
+fn locked_self_send_proof() -> Result<(), libwallet::Error> {
+	self_send_proof("test_output/locked_self_send_proof", false)
+}
+
+fn self_send_proof(test_dir: &'static str, late_lock: bool) -> Result<(), libwallet::Error> {
 	setup(test_dir);
 	let mut wallet_proxy = common::create_wallet_proxy(test_dir);
 	let chain = wallet_proxy.chain.clone();
@@ -687,27 +713,87 @@ fn late_lock_self_send_proof() -> Result<(), libwallet::Error> {
 			InitTxArgs {
 				amount: REWARD,
 				minimum_confirmations: 2,
-				late_lock: Some(true),
+				late_lock: Some(late_lock),
 				payment_proof_recipient_address: Some(
 					api1.get_slatepack_address(mask1, SlatepackAddressIndex(0))?,
 				),
 				..Default::default()
 			},
 		)?;
+		if !late_lock {
+			api1.tx_lock_outputs(mask1, &slate)?;
+		}
+		{
+			wallet_inst!(wallet1, w);
+			let mut context = w.get_private_context(mask1, slate.id.as_bytes())?;
+			let excess = slate.calc_excess(w.keychain(mask1)?.secp())?;
+			for calculated_excess in [Some(excess), None] {
+				context.calculated_excess = calculated_excess;
+				let mut batch = w.batch(mask1)?;
+				batch.save_private_context(slate.id.as_bytes(), &context)?;
+				batch.commit()?;
+				if calculated_excess.is_some() {
+					assert_eq!(
+						libwallet::api_impl::foreign::receive_tx(w, mask1, &slate, None, false)
+							.unwrap_err(),
+						libwallet::Error::SlateState
+					);
+				}
+			}
+		}
 		wallet::controller::foreign_single_use(
 			wallet1.clone(),
 			PathBuf::from(test_dir),
 			mask1_i.clone(),
 			|api| {
+				let mut changed = slate.clone();
+				changed.amount += 1;
+				assert_eq!(
+					api.receive_tx(&changed, None, None).unwrap_err(),
+					libwallet::Error::SlateState
+				);
 				slate = api.receive_tx(&slate, None, None)?;
 				Ok(())
 			},
 		)?;
 		let (_, txs) = api1.retrieve_txs(mask1, false, None, Some(slate.id), None)?;
-		assert_eq!(txs.len(), 1);
-		assert_eq!(txs[0].tx_type, TxLogEntryType::TxReceived);
+		assert_eq!(txs.len(), if late_lock { 1 } else { 2 });
+		let received = txs
+			.iter()
+			.find(|tx| tx.tx_type == TxLogEntryType::TxReceived)
+			.unwrap();
+		assert!(received.kernel_excess.is_some());
 
-		api1.finalize_tx(mask1, &slate).map(|_| ())
+		// Older wallets could stop before saving the kernel
+		let mut invalid = slate.clone();
+		invalid.state = SlateState::Invoice2;
+		for kernel in [None, received.kernel_excess] {
+			{
+				wallet_inst!(wallet1, w);
+				let mut tx = received.clone();
+				tx.tx_slate_state = None;
+				tx.kernel_excess = kernel;
+				let mut batch = w.batch(mask1)?;
+				batch.save_tx_log_entry(tx, &received.parent_key_id)?;
+				batch.commit()?;
+			}
+			assert_eq!(
+				api1.finalize_tx(mask1, &invalid).unwrap_err(),
+				libwallet::Error::SlateState
+			);
+		}
+
+		api1.finalize_tx(mask1, &slate)?;
+		api1.cancel_tx(mask1, Some(received.id), None)?;
+		let (_, txs) = api1.retrieve_txs(mask1, false, None, Some(slate.id), None)?;
+		assert_eq!(txs.len(), 2);
+		assert!(txs.iter().all(|tx| matches!(
+			tx.tx_type,
+			TxLogEntryType::TxSentCancelled | TxLogEntryType::TxReceivedCancelled
+		)));
+		let (_, info) = api1.retrieve_summary_info(mask1, false, 1)?;
+		assert_eq!(info.amount_locked, 0);
+		Ok(())
 	})();
 
 	stopper.store(false, Ordering::Relaxed);
