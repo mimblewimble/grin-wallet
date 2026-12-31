@@ -809,7 +809,7 @@ where
 pub fn issue_invoice_tx<C, K>(
 	w: &mut WalletBackend<C, K>,
 	keychain_mask: Option<&SecretKey>,
-	mut args: IssueInvoiceTxArgs,
+	args: IssueInvoiceTxArgs,
 	use_test_rng: bool,
 ) -> Result<Slate, Error>
 where
@@ -835,10 +835,6 @@ where
 		None => w.parent_key_id(),
 	};
 
-	if args.address_index.is_none() {
-		args.address_index = Some(w.next_tx_slatepack_address_index(&parent_key_id)?);
-	}
-
 	let mut slate = tx::new_tx_slate(w, args.amount, true, 2, use_test_rng, None)?;
 	let height = w.w2n_client().get_chain_tip()?.0;
 	let mut context = tx::add_output_to_slate(
@@ -855,10 +851,12 @@ where
 		slate.version_info.version = v;
 	};
 
+	let address_index = args.address_index.unwrap_or(SlatepackAddressIndex(0));
+
 	// Update transaction log address index
 	let mut tx = w.get_tx_log_entry(&slate.id, &parent_key_id)?;
 	if let Some(tx) = tx.as_mut() {
-		tx.address_index = args.address_index;
+		tx.address_index = Some(address_index);
 		let mut batch = w.batch(keychain_mask)?;
 		batch.save_tx_log_entry(tx.clone(), &parent_key_id)?;
 		batch.commit()?;
@@ -868,7 +866,7 @@ where
 	// receive the transaction back
 	{
 		let mut batch = w.batch(keychain_mask)?;
-		context.payment_proof_derivation_index = args.address_index;
+		context.payment_proof_derivation_index = Some(address_index);
 		batch.save_private_context(slate.id.as_bytes(), &context)?;
 		batch.commit()?;
 	}
