@@ -187,8 +187,6 @@ pub fn initial_setup_wallet(dir_name: &str, wallet_name: &str) -> GlobalWalletCo
 	current_dir.push(wallet_name);
 	let _ = fs::create_dir_all(current_dir.clone());
 
-	let _ = config_command_wallet(current_dir.to_str().unwrap(), wallet_name);
-
 	let mut config_file_name = current_dir.clone();
 	config_file_name.push("grin-wallet.toml");
 	reload_global_config(&config_file_name).unwrap()

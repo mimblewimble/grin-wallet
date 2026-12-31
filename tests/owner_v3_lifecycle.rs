@@ -29,7 +29,7 @@ use grin_wallet_libwallet::{InitTxArgs, Slate, SlateVersion, VersionedSlate};
 
 use clap::App;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
 
@@ -40,6 +40,36 @@ use common::{
 	initial_setup_wallet, instantiate_wallet, send_request, send_request_enc, setup,
 	setup_global_chain_type, RetrieveSummaryInfoResp,
 };
+
+#[test]
+fn owner_api_missing_certificate() {
+	let test_dir = "target/test_output/owner_api_missing_certificate";
+	setup(test_dir);
+	common::config_command_wallet(test_dir, "wallet1").unwrap();
+	let mut config = initial_setup_wallet(test_dir, "wallet1");
+	config.members.wallet.tls_certificate_file = Some(format!("{test_dir}/missing.crt"));
+	config.members.wallet.tls_certificate_key = Some(format!("{test_dir}/missing.key"));
+	config.save().unwrap();
+
+	// Ignoring TLS would start a blocking HTTP listener
+	let (tx, rx) = mpsc::channel();
+	thread::spawn(move || {
+		let yml = load_yaml!("../src/bin/grin-wallet.yml");
+		let app = App::from_yaml(yml);
+		let client = LocalWalletClient::new("wallet1", mpsc::channel().0);
+		let args = vec!["grin-wallet", "owner_api", "-l", "0"];
+		tx.send(execute_command(&app, test_dir, "wallet1", &client, args))
+			.unwrap();
+	});
+	let result = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+	clean_output_dir(test_dir);
+	assert_eq!(
+		result.unwrap_err(),
+		grin_wallet_controller::Error::LibWallet(grin_wallet_libwallet::Error::GenericError(
+			"API thread failed to start".into()
+		))
+	);
+}
 
 #[test]
 fn owner_v3_lifecycle() -> Result<(), grin_wallet_controller::Error> {
