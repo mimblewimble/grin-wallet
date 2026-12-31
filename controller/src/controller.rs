@@ -159,9 +159,14 @@ where
 		.add_route("/v3/owner", Arc::new(api_handler_v3))
 		.map_err(|_| Error::GenericError("Router failed to add route".to_string()))?;
 
+	let protocol = if tls_config.is_some() {
+		"HTTPS"
+	} else {
+		"HTTP"
+	};
 	// If so configured, add the foreign API to the same port
 	if running_foreign {
-		warn!("Starting HTTP Foreign API on Owner server at {}.", addr);
+		warn!("Starting {protocol} Foreign API on Owner server at {addr}.");
 		let foreign_api_handler_v2 = ForeignAPIHandlerV2::new(
 			wallet,
 			owner_api.shared_config_path(),
@@ -177,12 +182,12 @@ where
 	let stop_tx = api_chan.0.clone();
 
 	let mut apis = ApiServer::new();
-	warn!("Starting HTTP Owner API server at {}.", addr);
+	warn!("Starting {protocol} Owner API server at {addr}.");
 	let socket_addr: SocketAddr = addr.parse().expect("unable to parse socket address");
 	let api_thread = apis
 		.start(socket_addr, router, tls_config, api_chan)
 		.map_err(|_| Error::GenericError("API thread failed to start".to_string()))?;
-	warn!("HTTP Owner listener started.");
+	warn!("{protocol} Owner listener started.");
 	let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
 	let shutdown = api_shutdown(stop_tx, None, finished_rx, None);
 	let res = api_thread

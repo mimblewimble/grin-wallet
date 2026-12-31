@@ -10,13 +10,13 @@ First run the Owner API:
 grin-wallet owner_api
 ```
 
-The Owner API uses HTTP Basic authentication when `api_secret_path` is configured in `grin-wallet.toml`. Before running the sample, load the secret from that file into an environment variable:
+The Owner API requires HTTP Basic authentication. Set `GRIN_OWNER_API_SECRET` to the secret from the file specified by `api_secret_path` in `grin-wallet.toml`.
 
 ```.sh
 export GRIN_OWNER_API_SECRET="$(cat /path/to/.owner_api_secret)"
 ```
 
-The sample sends it as the password for the `grin` user. If `api_secret_path` is disabled, the environment variable can be omitted.
+The sample uses the secret as the password for the `grin` user. It connects over HTTP by default. If you configured TLS for the Owner API, switch the client in `src/index.js` to HTTPS.
 
 Ensure the client connection settings in `src/index.js` match the Owner API address and `open_wallet` method has right `password` at `main` function.
 

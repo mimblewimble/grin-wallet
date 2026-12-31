@@ -1270,9 +1270,8 @@ where
 		}
 		("owner_api", Some(args)) => {
 			let mut c = wallet_config.clone();
-			let g = global_wallet_args.clone();
 			arg_parse!(parse_owner_api_args(&mut c, args));
-			command::owner_api(owner_api, keychain_mask, &c, &g, test_mode)
+			command::owner_api(owner_api, keychain_mask, &c, global_wallet_args, test_mode)
 		}
 		("web", Some(_)) => command::owner_api(
 			owner_api,
