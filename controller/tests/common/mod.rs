@@ -30,7 +30,9 @@ use grin_wallet_api::Owner;
 use grin_wallet_config::{initial_setup_wallet, GRIN_WALLET_DIR};
 use impls::test_framework::{LocalWalletClient, WalletProxy};
 use impls::{DefaultLCProvider, DefaultWalletImpl};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::thread;
 use util::secp::key::SecretKey;
 use util::{Mutex, ZeroingString};
 
@@ -96,6 +98,25 @@ pub fn setup(test_dir: &str) {
 #[allow(dead_code)]
 pub fn setup_global_chain_type() {
 	global::init_global_chain_type(ChainTypes::AutomatedTesting);
+}
+
+#[allow(dead_code)]
+pub fn with_proxy<E: From<libwallet::Error>>(
+	run: impl FnOnce() -> Result<(), libwallet::Error> + Send,
+	stopper: Arc<AtomicBool>,
+	test: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+	thread::scope(|scope| {
+		let worker = scope.spawn(run);
+		let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test));
+		// A panic before the first request can race the proxy's startup
+		while !stopper.load(Ordering::Relaxed) && !worker.is_finished() {
+			thread::yield_now();
+		}
+		stopper.store(false, Ordering::Relaxed);
+		worker.join().unwrap()?;
+		result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+	})
 }
 
 pub fn create_wallet_proxy(

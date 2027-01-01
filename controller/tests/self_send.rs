@@ -26,13 +26,12 @@ use libwallet::slatepack::SlatepackAddressIndex;
 use libwallet::{InitTxArgs, IssueInvoiceTxArgs, SlateState, TxLogEntryType};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::thread;
 
 #[macro_use]
 mod common;
-use common::{clean_output_dir, setup};
+use common::{clean_output_dir, setup, with_proxy};
 
 fn rpc(api: &(dyn OwnerRpc + 'static), method: &str, params: Value) -> Value {
 	let response = api
@@ -58,20 +57,6 @@ enum Case {
 	Expire,
 	SyncCancel,
 	Repair,
-}
-
-fn with_proxy(
-	run: impl FnOnce() -> Result<(), libwallet::Error> + Send,
-	stopper: Arc<AtomicBool>,
-	test: impl FnOnce() -> Result<(), libwallet::Error>,
-) -> Result<(), libwallet::Error> {
-	thread::scope(|scope| {
-		let worker = scope.spawn(run);
-		let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test));
-		stopper.store(false, Ordering::Relaxed);
-		worker.join().unwrap()?;
-		result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-	})
 }
 
 fn transfer(

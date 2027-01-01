@@ -31,6 +31,7 @@ use crate::libwallet::{
 	SlatepackAddress, WalletLCProvider,
 };
 use crate::libwallet::{wallet_lock, WalletHandle};
+use crate::libwallet::{TxLogEntry, TxLogEntryType};
 use crate::util::secp::key::SecretKey;
 use crate::util::secp::pedersen::Commitment;
 use crate::util::{Mutex, ToHex, ZeroingString};
@@ -1479,6 +1480,70 @@ pub struct RepostArgs {
 	pub fluff: bool,
 }
 
+fn matches_kernel(entry: &TxLogEntry, tx: &core::Transaction) -> bool {
+	entry
+		.kernel_excess
+		.is_some_and(|excess| tx.kernels().iter().any(|k| k.excess == excess))
+}
+
+fn check_repost<L, C, K>(
+	owner_api: &Owner<L, C, K>,
+	tx: &core::Transaction,
+	selected: &TxLogEntry,
+	entries: &[TxLogEntry],
+) -> Result<(), libwallet::Error>
+where
+	L: WalletLCProvider<'static, C, K> + 'static,
+	C: NodeClient + 'static,
+	K: keychain::Keychain + 'static,
+{
+	let id = selected.id;
+	let reverted = selected.tx_type == TxLogEntryType::TxReverted;
+	let mut cutoff = None;
+	for entry in entries {
+		// The slate ID alone does not identify the other side of a self-send
+		let is_selected = entry.id == id && entry.parent_key_id == selected.parent_key_id;
+		if !is_selected && !matches_kernel(entry, tx) {
+			continue;
+		}
+		if matches!(
+			entry.tx_type,
+			TxLogEntryType::TxReceivedCancelled | TxLogEntryType::TxSentCancelled
+		) {
+			return Err(libwallet::Error::TransactionWasCancelled(id.to_string()));
+		}
+		// The sender's confirmation can be stale after a reorg
+		let confirmed = match entry.kernel_excess {
+			Some(excess) if reverted && !is_selected && entry.confirmed => {
+				let mut client = {
+					wallet_lock!(owner_api.wallet_inst, w);
+					w.w2n_client().clone()
+				};
+				client.get_kernel(&excess, None, None)?.is_some()
+			}
+			_ => entry.confirmed,
+		};
+		if confirmed {
+			return Err(libwallet::Error::TransactionAlreadyConfirmed);
+		}
+		cutoff = cutoff
+			.into_iter()
+			.chain(entry.ttl_cutoff_height.filter(|h| *h != 0))
+			.min();
+	}
+
+	if let Some(height) = cutoff {
+		let (local, client) = {
+			wallet_lock!(owner_api.wallet_inst, w);
+			(w.last_confirmed_height()?, w.w2n_client().clone())
+		};
+		if local >= height || client.get_chain_tip()?.0 >= height {
+			return Err(libwallet::Error::TransactionExpired);
+		}
+	}
+	Ok(())
+}
+
 pub fn repost<L, C, K>(
 	owner_api: &mut Owner<L, C, K>,
 	keychain_mask: Option<&SecretKey>,
@@ -1489,55 +1554,52 @@ where
 	C: NodeClient + 'static,
 	K: keychain::Keychain + 'static,
 {
-	let stored_tx_slate = match owner_api.get_stored_tx(keychain_mask, Some(args.id), None)? {
-		None => {
-			error!(
-				"Transaction with id {} does not have transaction data. Not reposting.",
-				args.id
-			);
-			return Ok(());
-		}
-		Some(s) => s,
-	};
-	let (_, txs) = owner_api.retrieve_txs(keychain_mask, true, Some(args.id), None, None)?;
-	match args.dump_file {
-		None => {
-			if txs[0].confirmed {
-				error!(
-					"Transaction with id {} is confirmed. Not reposting.",
-					args.id
-				);
-				return Ok(());
-			}
-			if libwallet::sig_is_blank(
-				&stored_tx_slate.tx.as_ref().unwrap().kernels()[0].excess_sig,
-			) {
-				error!("Transaction at {} has not been finalized.", args.id);
-				return Ok(());
-			}
+	let id = args.id;
+	let slate = owner_api
+		.get_stored_tx(keychain_mask, Some(id), None)?
+		.ok_or(libwallet::Error::TransactionBuildingNotCompleted(id))?;
+	let tx = slate.tx_or_err()?;
 
-			match owner_api.post_tx(keychain_mask, &stored_tx_slate, args.fluff) {
-				Ok(_) => info!("Reposted transaction at {}", args.id),
-				Err(e) => error!("Could not repost transaction at {}. Reason: {}", args.id, e),
-			}
-			return Ok(());
-		}
-		Some(f) => {
-			let mut tx_file =
-				File::create(f.clone()).map_err(|e| Error::GenericError(format!("{}", e)))?;
-			tx_file
-				.write_all(
-					json::to_string(&stored_tx_slate.tx.unwrap())
-						.unwrap()
-						.as_bytes(),
-				)
-				.map_err(|e| Error::GenericError(format!("{}", e)))?;
-			tx_file
-				.sync_all()
-				.map_err(|e| Error::GenericError(format!("{}", e)))?;
-			info!("Dumped transaction data for tx {} to {}", args.id, f);
-		}
+	owner_api.refresh_from_node(keychain_mask)?;
+	let (parent, entries) = {
+		wallet_lock!(owner_api.wallet_inst, w);
+		(
+			w.parent_key_id(),
+			libwallet::retrieve_txs(w, None, Some(slate.id), None, None, false)?,
+		)
+	};
+	let log = entries
+		.iter()
+		.find(|t| t.parent_key_id == parent && t.id == id)
+		.ok_or_else(|| libwallet::Error::TransactionDoesntExist(id.to_string()))?;
+	let finalized = tx
+		.kernels()
+		.first()
+		.is_some_and(|k| !libwallet::sig_is_blank(&k.excess_sig));
+	// An unfinished single-kernel transaction can still be exported
+	let partial = !finalized && tx.kernels().len() == 1;
+	if !partial && log.kernel_excess.is_some() && !matches_kernel(log, tx) {
+		return Err(libwallet::Error::StoredTx(format!(
+			"Stored transaction does not match log entry {id}"
+		))
+		.into());
 	}
+
+	if let Some(path) = args.dump_file {
+		let mut file = File::create(&path).map_err(|e| Error::GenericError(e.to_string()))?;
+		json::to_writer(&mut file, tx).map_err(|e| Error::GenericError(e.to_string()))?;
+		file.sync_all()
+			.map_err(|e| Error::GenericError(e.to_string()))?;
+		info!("Dumped transaction data for tx {id} to {path}");
+		return Ok(());
+	}
+
+	if !finalized {
+		return Err(libwallet::Error::TransactionBuildingNotCompleted(id).into());
+	}
+	check_repost(owner_api, tx, log, &entries)?;
+	owner_api.post_tx(keychain_mask, &slate, args.fluff)?;
+	info!("Reposted transaction with id {id}");
 	Ok(())
 }
 
