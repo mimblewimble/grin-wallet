@@ -374,7 +374,10 @@ where
 			let mut entry = entries[0].clone();
 			match entry.tx_type {
 				TxLogEntryType::TxSent => entry.tx_type = TxLogEntryType::TxSentCancelled,
-				TxLogEntryType::TxReceived => entry.tx_type = TxLogEntryType::TxReceivedCancelled,
+				// back on chain after a reorg: the receipt is good again
+				TxLogEntryType::TxReceived if output.status != OutputStatus::Unspent => {
+					entry.tx_type = TxLogEntryType::TxReceivedCancelled
+				}
 				_ => return Ok(()),
 			}
 			Some(entry)
