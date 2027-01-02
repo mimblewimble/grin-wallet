@@ -18,6 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+use crate::api_impl::owner::REORG_RESCAN_WINDOW;
 use crate::error::Error;
 use crate::internal::keys;
 use crate::types::{NodeClient, OutputData, OutputStatus, TxLogEntry, TxLogEntryType, WalletInfo};
@@ -442,11 +443,14 @@ where
 
 	let tx_entries = retrieve_txs(wallet, None, None, None, Some(parent_key_id), true)?;
 
-	// Only select outputs that are actually involved in an outstanding transaction
+	// Only select outputs that are actually involved in an outstanding transaction,
+	// or recent enough for a re-org to remove them
+	let last_height = wallet.last_confirmed_height_for_parent(parent_key_id)?;
 	let unspents = match update_all {
 		false => unspents
 			.into_iter()
 			.filter(|x| match x.tx_log_entry.as_ref() {
+				_ if x.height + REORG_RESCAN_WINDOW >= last_height => true,
 				Some(t) => tx_entries.iter().any(|te| te.id == *t),
 				None => true,
 			})

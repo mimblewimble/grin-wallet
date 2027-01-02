@@ -44,6 +44,7 @@ type Wallet = grin_wallet_libwallet::WalletHandle<
 #[allow(clippy::type_complexity)]
 fn revert(
 	test_dir: &'static str,
+	restored: bool,
 ) -> Result<
 	(
 		Arc<chain::Chain>,
@@ -233,6 +234,16 @@ fn revert(
 	assert!(&txs[0].kernel_excess.is_some());
 	assert!(&txs[0].reverted_after.is_none());
 
+	if restored {
+		// A receipt added when restoring a wallet has no kernel
+		let mut received = txs[0].clone();
+		received.kernel_excess = None;
+		wallet_inst!(wallet2, w);
+		let mut batch = w.batch(mask2)?;
+		batch.save_tx_log_entry(received.clone(), &received.parent_key_id)?;
+		batch.commit()?;
+	}
+
 	// Attach more blocks to the parallel chain, making it the longest one
 	award_block_to_wallet(&chain2, &[], wallet1.clone(), mask1)?;
 	assert_eq!(chain2.head_header().unwrap().height, bh + 1);
@@ -259,19 +270,20 @@ fn revert(
 	assert!(entries
 		.iter()
 		.any(|t| t.tx_type == libwallet::TxLogEntryType::TxReverted && !t.confirmed));
-	api2.scan(mask2, None, false)?;
 	let (refreshed, info) = api2.retrieve_summary_info(mask2, true, 1)?;
 	assert!(refreshed);
 	assert_eq!(info.last_confirmed_height, bh);
 	assert_eq!(info.total, 0);
 	assert_eq!(info.amount_currently_spendable, 0);
-	assert_eq!(info.amount_reverted, sent);
+	assert_eq!(info.amount_reverted, if restored { 0 } else { sent });
 	// check tx log as well
 	let (_, txs) = api2.retrieve_txs(mask2, true, None, None, None)?;
 	assert_eq!(txs.len(), 1);
-	assert_eq!(txs[0].tx_type, libwallet::TxLogEntryType::TxReverted);
-	assert!(!&txs[0].confirmed);
-	assert!(&txs[0].reverted_after.is_some());
+	if !restored {
+		assert_eq!(txs[0].tx_type, libwallet::TxLogEntryType::TxReverted);
+		assert!(!&txs[0].confirmed);
+		assert!(&txs[0].reverted_after.is_some());
+	}
 
 	stopper2.store(false, Ordering::Relaxed);
 	Ok((
@@ -279,9 +291,9 @@ fn revert(
 	))
 }
 
-fn revert_reconfirm_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
+fn revert_reconfirm_impl(test_dir: &'static str, restored: bool) -> Result<(), libwallet::Error> {
 	let (chain, stopper, sent, bh, tx, wallet1, mask1_i, _wallet2, mask2_i, _api1, api2) =
-		revert(test_dir)?;
+		revert(test_dir, restored)?;
 	let mask1 = mask1_i.as_ref();
 	let mask2 = mask2_i.as_ref();
 
@@ -312,7 +324,7 @@ fn revert_reconfirm_impl(test_dir: &'static str) -> Result<(), libwallet::Error>
 }
 
 fn revert_cancel_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
-	let (_, stopper, sent, bh, _, _, _, _wallet2, mask2_i, _api1, api2) = revert(test_dir)?;
+	let (_, stopper, sent, bh, _, _, _, _wallet2, mask2_i, _api1, api2) = revert(test_dir, false)?;
 	let mask2 = mask2_i.as_ref();
 
 	// Sanity check
@@ -354,7 +366,17 @@ fn revert_cancel_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 fn tx_revert_reconfirm() {
 	let test_dir = "test_output/revert_tx";
 	setup(test_dir);
-	if let Err(e) = revert_reconfirm_impl(test_dir) {
+	if let Err(e) = revert_reconfirm_impl(test_dir, false) {
+		panic!("Libwallet Error: {}", e);
+	}
+	clean_output_dir(test_dir);
+}
+
+#[test]
+fn tx_revert_reconfirm_restored() {
+	let test_dir = "test_output/revert_tx_restored";
+	setup(test_dir);
+	if let Err(e) = revert_reconfirm_impl(test_dir, true) {
 		panic!("Libwallet Error: {}", e);
 	}
 	clean_output_dir(test_dir);
