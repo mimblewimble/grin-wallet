@@ -321,6 +321,7 @@ where
 			let mut t = TxLogEntry::new(parent_key_id.clone(), entry_type, log_id);
 			t.confirmed = true;
 			t.confirmed_height = Some(output.height);
+			t.restored_output = Some(output.commit);
 			t.amount_credited = output.value;
 			t.num_outputs = 1;
 			t.update_confirmation_ts();
@@ -526,12 +527,16 @@ where
 	let mut missing_outs = vec![];
 	let mut accidental_spend_outs = vec![];
 	let mut locked_outs = vec![];
+	let mut moved_outs = vec![];
 
 	// check all definitive outputs exist in the wallet outputs
 	for deffo in chain_outs.into_iter() {
 		let matched_out = wallet_outputs.iter().find(|wo| wo.commit == deffo.commit);
 		match matched_out {
 			Some(s) => {
+				if s.output.status != OutputStatus::Unconfirmed && s.output.height != deffo.height {
+					moved_outs.push((&s.output, deffo.height, deffo.lock_height));
+				}
 				if s.output.status == OutputStatus::Spent {
 					accidental_spend_outs.push((s.output.clone(), deffo.clone()));
 				}
@@ -620,8 +625,20 @@ where
 		}
 	}
 
-	// restore labels, account paths and child derivation indices
 	wallet_lock!(wallet_inst, w);
+	// A reorg can move an existing output to a different block.
+	if !moved_outs.is_empty() {
+		let mut batch = w.batch(keychain_mask)?;
+		for (original, height, lock_height) in moved_outs {
+			let mut output = batch.get(&original.key_id, &original.mmr_index)?;
+			output.height = height;
+			output.lock_height = lock_height;
+			batch.save(output)?;
+		}
+		batch.commit()?;
+	}
+
+	// restore labels, account paths and child derivation indices
 	let label_base = "account";
 	let accounts: Vec<Identifier> = w.acct_path_iter()?.map(|m| m.path).collect();
 	let mut acct_index = accounts.len();

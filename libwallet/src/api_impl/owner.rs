@@ -49,6 +49,7 @@ use ed25519_dalek::Verifier;
 use ed25519_dalek::VerifyingKey as DalekPublicKey;
 use grin_tor::ov3::OnionV3Address;
 use std::cmp;
+use std::collections::HashMap;
 use std::convert::{TryFrom, TryInto};
 use std::sync::mpsc::Sender;
 use uuid::Uuid;
@@ -1228,6 +1229,12 @@ where
 		w.w2n_client().get_chain_tip()?
 	};
 
+	if !update_confirmed_heights(wallet_inst.clone(), keychain_mask, &tip, true)? {
+		return Err(Error::ClientCallback(
+			CONFIRMATION_HEIGHT_WARNING.to_owned(),
+		));
+	}
+
 	let start_height = start_height.unwrap_or(1);
 
 	// Scan every 10k heights to save data between batches in case of interruption.
@@ -1295,6 +1302,8 @@ where
 		}
 	}
 }
+
+const CONFIRMATION_HEIGHT_WARNING: &str = "Unable to check confirmation heights. The node may be behind or unavailable, or the chain changed. Please try again later.";
 
 /// Wallet scan window in blocks (48 hours).
 pub const REORG_RESCAN_WINDOW: u64 = 24 * 60 * 2;
@@ -1384,6 +1393,16 @@ where
 	let start_height = last_scanned_block
 		.height
 		.saturating_sub(REORG_RESCAN_WINDOW);
+
+	// Keep scan progress unchanged if height checks fail
+	if !update_confirmed_heights(wallet_inst.clone(), keychain_mask, &tip, false)? {
+		if let Some(ref s) = status_send_channel {
+			let _ = s.send(StatusMessage::UpdateWarning(
+				CONFIRMATION_HEIGHT_WARNING.to_owned(),
+			));
+		}
+		return Ok(false);
+	}
 
 	debug!(
 		"update_wallet_state: last_scanned_block: {:?}",
@@ -1592,6 +1611,137 @@ where
 	}
 }
 
+/// Recheck known heights, preserving status and detection time
+fn update_confirmed_heights<'a, L, C, K>(
+	wallet_inst: crate::WalletHandle<'a, L, C, K>,
+	keychain_mask: Option<&SecretKey>,
+	tip: &(u64, String),
+	allow_behind: bool,
+) -> Result<bool, Error>
+where
+	L: WalletLCProvider<'a, C, K>,
+	C: NodeClient + 'a,
+	K: Keychain + 'a,
+{
+	// Keep account and records stable during queries
+	wallet_lock!(wallet_inst, w);
+	let last_scanned = w.last_scanned_block()?;
+	// Only an explicit scan may reconcile a shorter chain
+	if tip.0 < last_scanned.height && !allow_behind {
+		debug!("Skipping confirmation height checks: node tip is behind wallet progress");
+		return Ok(false);
+	}
+	if tip.0 == last_scanned.height
+		&& tip.1 == last_scanned.hash
+		&& !w.tx_log_iter()?.any(|tx| {
+			tx.is_ok_and(|tx| {
+				tx.confirmed && tx.confirmed_height.is_some_and(|h| h > last_scanned.height)
+			})
+		}) {
+		return Ok(true);
+	}
+	let start_height = last_scanned
+		.height
+		.min(tip.0)
+		.saturating_sub(REORG_RESCAN_WINDOW);
+	let mut client = w.w2n_client().clone();
+	// Headers must match the processed chain
+	if client.get_header_hash(tip.0).ok().as_ref() != Some(&tip.1) {
+		return Ok(false);
+	}
+	let reorg = if last_scanned.hash.is_empty() || tip.0 <= last_scanned.height {
+		true
+	} else {
+		match client.get_header_hash(last_scanned.height) {
+			Ok(hash) => hash != last_scanned.hash,
+			Err(_) => return Ok(false),
+		}
+	};
+	// All accounts share the scan marker
+	let mut txs = Vec::new();
+	for tx in w.tx_log_iter()? {
+		let tx = match tx {
+			Ok(tx) => tx,
+			Err(grin_store::Error::SerErr(_)) => continue,
+			Err(e) => return Err(e.into()),
+		};
+		let height = tx.confirmed_height.or(tx.last_known_kernel_height);
+		// A partial refresh can confirm a payment beyond the last verified block
+		let unscanned = tx.confirmed_height.is_some_and(|h| h > last_scanned.height)
+			&& (tx.kernel_excess.is_some() || tx.restored_output.is_some());
+		if tx.confirmed
+			&& (tx.kernel_excess.is_some() || tx.restored_output.is_some())
+			&& (reorg || unscanned || tx.confirmed_height.is_none())
+			&& height.is_some_and(|h| h >= start_height)
+		{
+			txs.push(tx);
+		}
+	}
+	let restored_outputs: Vec<_> = txs
+		.iter()
+		.filter(|tx| tx.kernel_excess.is_none())
+		.filter_map(|tx| tx.restored_output)
+		.collect();
+	let restored_heights = if restored_outputs.is_empty() {
+		HashMap::new()
+	} else {
+		match client.get_outputs_from_node(restored_outputs) {
+			Ok(found) => found,
+			Err(_) => return Ok(false),
+		}
+	};
+	let mut updates = Vec::new();
+	for mut tx in txs {
+		let height = if let Some(excess) = tx.kernel_excess {
+			// Check the recorded block first
+			let kernel = match tx.confirmed_height {
+				Some(h) if h <= tip.0 => client.get_kernel(&excess, Some(h), Some(h)),
+				_ => Ok(None),
+			};
+			// Another reorg may move missing kernels within the window
+			let kernel = match kernel {
+				Ok(None) => client.get_kernel(&excess, Some(start_height), Some(tip.0)),
+				other => other,
+			};
+			match kernel {
+				Ok(kernel) => kernel.map(|k| k.1),
+				Err(_) => return Ok(false),
+			}
+		} else {
+			tx.restored_output
+				.and_then(|c| restored_heights.get(&c))
+				.map(|o| o.1)
+		};
+		if height != tx.confirmed_height {
+			tx.last_known_kernel_height = tx.confirmed_height.filter(|_| height.is_none());
+			tx.confirmed_height = height;
+			updates.push(tx);
+		}
+	}
+	// A new block is fine if both tips still belong to the same header chain
+	let stable = match client.get_chain_tip() {
+		Ok(current) if current == *tip => true,
+		Ok((height, hash)) if height > tip.0 => {
+			client.get_header_hash(tip.0).ok().as_ref() == Some(&tip.1)
+				&& client.get_header_hash(height).ok() == Some(hash)
+		}
+		_ => false,
+	};
+	if !stable {
+		debug!("Discarding confirmation height checks: chain changed or is unavailable");
+		return Ok(false);
+	}
+	if !updates.is_empty() {
+		let mut batch = w.batch(keychain_mask)?;
+		for tx in updates {
+			let parent_key_id = tx.parent_key_id.clone();
+			batch.save_tx_log_entry(tx, &parent_key_id)?;
+		}
+		batch.commit()?;
+	}
+	Ok(true)
+}
+
 /// Update transactions that need to be validated via kernel lookup
 fn update_txs_via_kernel<'a, L, C, K>(
 	wallet_inst: crate::WalletHandle<'a, L, C, K>,
@@ -1633,6 +1783,7 @@ where
 				tx.confirmed = true;
 				tx.update_confirmation_ts();
 				tx.confirmed_height = Some(k.1);
+				tx.last_known_kernel_height = None;
 				batch.save_tx_log_entry(tx.clone(), &tx.parent_key_id)?;
 				batch.commit()?;
 			}
