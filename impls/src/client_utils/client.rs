@@ -48,23 +48,34 @@ pub enum Error {
 #[derive(Clone)]
 pub struct Client {
 	client: reqwest::Client,
+	/// Response size limit.
+	resp_limit: usize,
 }
 
 impl Client {
 	/// New client
-	pub fn new(request_timeout: Duration) -> Result<Self, Error> {
-		Self::build(None, request_timeout)
+	pub fn new(request_timeout: Duration, resp_limit: usize) -> Result<Self, Error> {
+		Self::build(None, request_timeout, resp_limit)
 	}
 
 	pub fn with_proxy(
 		socks_proxy_addr: SocketAddr,
 		scheme: &'static str,
 		request_timeout: Duration,
+		resp_limit: usize,
 	) -> Result<Self, Error> {
-		Self::build(Some((socks_proxy_addr, scheme)), request_timeout)
+		Self::build(
+			Some((socks_proxy_addr, scheme)),
+			request_timeout,
+			resp_limit,
+		)
 	}
 
-	fn build(proxy: Option<(SocketAddr, &str)>, request_timeout: Duration) -> Result<Self, Error> {
+	fn build(
+		proxy: Option<(SocketAddr, &str)>,
+		request_timeout: Duration,
+		resp_limit: usize,
+	) -> Result<Self, Error> {
 		let mut headers = HeaderMap::new();
 		headers.insert(USER_AGENT, HeaderValue::from_static("grin-client"));
 		headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
@@ -85,7 +96,7 @@ impl Client {
 			.build()
 			.map_err(|e| Error::Internal(format!("Unable to build client: {}", e)))?;
 
-		Ok(Client { client })
+		Ok(Client { client, resp_limit })
 	}
 
 	/// Helper function to easily issue a HTTP GET request against a given URL that
@@ -245,7 +256,7 @@ impl Client {
 	}
 
 	async fn send_request_async(&self, req: RequestBuilder) -> Result<String, Error> {
-		let resp = req
+		let mut resp = req
 			.send()
 			.await
 			.map_err(|e| Error::RequestError(format!("Cannot make request: {}", e)))?;
@@ -253,9 +264,32 @@ impl Client {
 		if status.is_client_error() || status.is_server_error() {
 			return Err(Error::ResponseError(format!("HTTP {}", status)));
 		}
-		let text = resp
-			.text()
+
+		if let Some(length) = resp.content_length() {
+			if length > self.resp_limit as u64 {
+				return Err(Error::ResponseError(format!(
+					"Response with length {} exceeds size limit {}",
+					length, self.resp_limit
+				)));
+			}
+		}
+
+		let mut body = Vec::new();
+		while let Some(chunk) = resp
+			.chunk()
 			.await
+			.map_err(|e| Error::ResponseError(format!("Cannot parse response: {}", e)))?
+		{
+			if body.len().saturating_add(chunk.len()) > self.resp_limit {
+				return Err(Error::ResponseError(format!(
+					"Response exceeds size limit ({})",
+					self.resp_limit
+				)));
+			}
+			body.extend_from_slice(&chunk);
+		}
+
+		let text = String::from_utf8(body)
 			.map_err(|e| Error::ResponseError(format!("Cannot parse response: {}", e)))?;
 		Ok(text)
 	}
@@ -290,12 +324,37 @@ mod tests {
 				.timeout(Duration::from_secs(5))
 				.build()
 				.unwrap(),
+			resp_limit: 3,
+		};
+		let fixed = |body: &str| format!("Content-Length: {}\r\n\r\n{body}", body.len());
+		let chunked = |a: &str, b: &str| {
+			format!(
+				"Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\n\r\n",
+				a.len(),
+				b.len()
+			)
 		};
 		for (status, body, expected) in [
-			("200 OK", "{}", Ok(serde_json::json!({}))),
+			("200 OK", fixed("{}"), Ok(serde_json::json!({}))),
+			("200 OK", fixed("[1]"), Ok(serde_json::json!([1]))),
+			("200 OK", chunked("[", "1]"), Ok(serde_json::json!([1]))),
+			(
+				"200 OK",
+				fixed("[10]"),
+				Err(Error::ResponseError(
+					"Response with length 4 exceeds size limit 3".into(),
+				)),
+			),
+			(
+				"200 OK",
+				chunked("[1", "0]"),
+				Err(Error::ResponseError(
+					"Response exceeds size limit (3)".into(),
+				)),
+			),
 			(
 				"401 Unauthorized",
-				"<html>Unauthorized</html>",
+				fixed("<html>Unauthorized</html>"),
 				Err(Error::ResponseError("HTTP 401 Unauthorized".into())),
 			),
 		] {
@@ -309,12 +368,7 @@ mod tests {
 						break;
 					}
 				}
-				let response = format!(
-					"HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-					status,
-					body.len(),
-					body
-				);
+				let response = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{body}");
 				stream.write_all(response.as_bytes()).await.unwrap();
 			});
 			assert_eq!(
