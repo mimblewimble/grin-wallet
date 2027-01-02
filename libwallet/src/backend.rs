@@ -15,8 +15,7 @@
 use byteorder::{BigEndian, WriteBytesExt};
 use std::collections::HashMap;
 use std::fs;
-use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -653,19 +652,19 @@ where
 		let path = Path::new(&self.data_file_dir)
 			.join(TX_SAVE_DIR)
 			.join(filename);
-		let tx_file = Path::new(&path).to_path_buf();
-		let mut tx_f = File::open(tx_file)?;
-		let mut content = String::new();
-		tx_f.read_to_string(&mut content)?;
-		let tx_bin = grin_util::from_hex(&content).unwrap();
-		Ok(Some(
-			ser::deserialize(
-				&mut &tx_bin[..],
-				ser::ProtocolVersion(1),
-				ser::DeserializationMode::default(),
-			)
-			.unwrap(),
-		))
+		let content = fs::read_to_string(path)?;
+		let invalid_hex = Error::StoredTx("Invalid transaction hex".into());
+		if !content.is_ascii() {
+			return Err(invalid_hex);
+		}
+		let tx_bin = grin_util::from_hex(&content).map_err(|_| invalid_hex)?;
+		ser::deserialize(
+			&mut &tx_bin[..],
+			ser::ProtocolVersion(1),
+			ser::DeserializationMode::default(),
+		)
+		.map(Some)
+		.map_err(Error::Deser)
 	}
 
 	/// Create a new write batch to update or remove output data.

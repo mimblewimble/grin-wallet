@@ -26,6 +26,7 @@ use self::core::global;
 use self::libwallet::{InitTxArgs, OutputStatus, Slate, SlateState, GRIN_BLOCK_HEADER_VERSION};
 use impls::test_framework::{self, LocalWalletClient};
 use std::convert::TryInto;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -151,6 +152,34 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 		};
 		let slate_i = api1.init_send_tx(mask1, args)?;
 
+		// Fail after the file write and roll back the preceding input locks
+		let removed = {
+			wallet_inst!(wallet1, w);
+			let context = w.get_private_context(mask1, slate_i.id.as_bytes())?;
+			let (id, mmr, _) = context.get_inputs().last().unwrap().clone();
+			let output = w.get(&id, &mmr)?;
+			let mut batch = w.batch(mask1)?;
+			batch.delete(&id, &mmr)?;
+			batch.commit()?;
+			output
+		};
+		assert!(matches!(
+			api1.tx_lock_outputs(mask1, &slate_i),
+			Err(libwallet::Error::Backend(_))
+		));
+		let (_, entries) = api1.retrieve_txs(mask1, false, None, Some(slate_i.id), None)?;
+		assert!(entries.is_empty());
+		let (_, info) = api1.retrieve_summary_info(mask1, false, 1)?;
+		assert_eq!(info.amount_locked, 0);
+		let stored = api1.get_stored_tx(mask1, None, Some(&slate_i.id))?;
+		assert!(stored.is_none());
+		{
+			wallet_inst!(wallet1, w);
+			let mut batch = w.batch(mask1)?;
+			batch.save(removed)?;
+			batch.commit()?;
+		}
+
 		assert_eq!(slate_i.state, SlateState::Standard1);
 		assert_eq!(slate_i.version_info.block_header_version, header_version);
 
@@ -196,7 +225,36 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 			}
 		}
 		api1.tx_lock_outputs(mask1, &slate)?;
-		slate = api1.finalize_tx(mask1, &slate)?;
+		assert!(matches!(
+			api1.get_stored_tx(mask1, None, Some(&slate.id)),
+			Err(libwallet::Error::Transaction(
+				transaction::Error::InvalidFeeFields
+			))
+		));
+		let mut s = slate.clone();
+		s.kernel_features_args.get_or_insert_default().lock_height = 42;
+		for feature in [2, 3] {
+			s.kernel_features = feature;
+			assert_eq!(
+				api1.finalize_tx(mask1, &s).unwrap_err(),
+				libwallet::Error::InvalidKernelFeatures(feature)
+			);
+		}
+		let path = PathBuf::from(test_dir)
+			.join("wallet1/wallet_data/saved_txs")
+			.join(format!("{}.grintx", slate.id));
+		let original = fs::read(&path)?;
+		let finalize = || api1.finalize_tx(mask1, &slate);
+		fs::remove_file(&path)?;
+		assert!(matches!(finalize(), Err(libwallet::Error::IO(_))));
+		for invalid in ["zz", "€x"] {
+			fs::write(&path, invalid)?;
+			assert!(matches!(finalize(), Err(libwallet::Error::StoredTx(_))));
+		}
+		fs::write(&path, "00")?;
+		assert!(matches!(finalize(), Err(libwallet::Error::Deser(_))));
+		fs::write(&path, original)?;
+		slate = finalize()?;
 		assert_eq!(slate.state, SlateState::Standard3);
 
 		// Check we have a single kernel and that it is a Plain kernel (no lock_height).
@@ -605,10 +663,21 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 			selection_strategy_is_use_all: true,
 			..Default::default()
 		};
-		let slate_i = api1.init_send_tx(mask1, args)?;
+		let mut slate_i = api1.init_send_tx(mask1, args)?;
 		assert_eq!(slate_i.state, SlateState::Standard1);
 		let total_spend: u64 = slate_i.amount + slate_i.fee_fields.fee();
 		assert_eq!(amount, total_spend);
+		slate_i.kernel_features = 2;
+		let kernel_args = slate_i.kernel_features_args.get_or_insert_default();
+		kernel_args.lock_height = 1;
+		let reply = client1.send_tx_slate_direct("wallet2", &slate_i)?;
+		api1.tx_lock_outputs(mask1, &reply)?;
+		let finalized = api1.finalize_tx(mask1, &reply)?;
+		assert!(matches!(
+			finalized.tx_or_err()?.kernels()[0].features,
+			transaction::KernelFeatures::HeightLocked { lock_height: 1, .. }
+		));
+		api1.post_tx(mask1, &finalized, false)?;
 	}
 
 	// let logging finish

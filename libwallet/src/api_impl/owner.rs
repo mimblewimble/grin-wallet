@@ -1099,7 +1099,7 @@ where
 }
 
 /// get stored tx
-/// crashes if stored tx has total fees exceeding 2^40 nanogrin
+/// Returns an error if the stored transaction fees are invalid.
 pub fn get_stored_tx<C, K>(
 	w: &WalletBackend<C, K>,
 	tx_id: Option<u32>,
@@ -1129,12 +1129,35 @@ where
 			));
 		}
 	};
+	let entries: Vec<_> = w
+		.tx_log_iter()?
+		.flatten()
+		.filter(|tx| {
+			tx.tx_slate_id == Some(id)
+				&& (tx.stored_tx.is_some()
+					|| matches!(tx.tx_slate_state, None | Some(SlateState::Invoice3)))
+		})
+		.collect();
+	if entries.is_empty() {
+		return Ok(None);
+	}
 	let tx_res = w.get_stored_tx(&format!("{}", id))?;
 	match tx_res {
 		Some(tx) => {
+			if !entries.iter().any(|entry| entry.stored_tx.is_some())
+				&& (tx
+					.validate(grin_core::core::Weighting::AsTransaction)
+					.is_err()
+					|| !entries.iter().any(|entry| {
+						tx.kernels()
+							.iter()
+							.any(|kernel| entry.kernel_excess == Some(kernel.excess))
+					})) {
+				return Ok(None);
+			}
 			let mut slate = Slate::blank(2, false);
 			slate.tx = Some(tx.clone());
-			slate.fee_fields = tx.aggregate_fee_fields().unwrap(); // apply fee mask past HF4
+			slate.fee_fields = tx.aggregate_fee_fields()?; // apply fee mask past HF4
 			slate.id = id;
 			slate.offset = tx.offset;
 			slate.state = SlateState::Standard3;

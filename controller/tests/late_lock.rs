@@ -20,6 +20,8 @@ extern crate grin_wallet_libwallet as libwallet;
 
 use self::libwallet::InitTxArgs;
 use impls::test_framework::{self, LocalWalletClient};
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
@@ -104,10 +106,34 @@ fn late_lock_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	let mut slate = client1.send_tx_slate_direct("wallet2", &slate_i)?;
 	println!("S2 SLATE: {}", slate);
 
-	// Note we don't call `tx_lock_outputs` on the sender side here,
-	// as the outputs will only be locked during finalization
+	// Retry late locking after a failed transaction write
+	let dir = Path::new(test_dir).join("wallet1/wallet_data/saved_txs");
+	fs::remove_dir(&dir)?;
+	let result = api1.finalize_tx(mask1, &slate);
+	fs::create_dir(dir)?;
+	assert!(matches!(result, Err(libwallet::Error::IO(_))));
+
+	// A failed late-lock reply must not become the expected kernel
+	let mut invalid = slate.clone();
+	invalid.kernel_features = 2;
+	invalid
+		.kernel_features_args
+		.get_or_insert_default()
+		.lock_height = 10_000;
+	invalid.update_kernel()?;
+	let error = api1.finalize_tx(mask1, &invalid).unwrap_err();
+	assert!(matches!(
+		error,
+		libwallet::Error::LibTX(grin_core::libtx::Error::Signature(_))
+	));
+	let (_, txs) = api1.retrieve_txs(mask1, false, None, Some(slate.id), None)?;
+	assert_eq!(txs.len(), 1);
+	assert!(txs[0].stored_tx.is_none());
+	assert!(api1.get_stored_tx(mask1, None, Some(&slate.id))?.is_none());
 
 	slate = api1.finalize_tx(mask1, &slate)?;
+	let stored = api1.get_stored_tx(mask1, None, Some(&slate.id))?.unwrap();
+	assert_eq!(stored.tx, slate.tx);
 	println!("S3 SLATE: {}", slate);
 
 	// Now post tx to our node for inclusion in the next block.

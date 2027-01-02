@@ -363,6 +363,25 @@ impl Slate {
 		}
 	}
 
+	pub(crate) fn check_kernel_features(&self, stored: &Transaction) -> Result<(), Error> {
+		let invalid = Error::InvalidKernelFeatures(self.kernel_features);
+		let ([kernel], [_]) = (stored.kernels(), self.tx_or_err()?.kernels()) else {
+			return Err(invalid);
+		};
+		// Standard2 clears the fee until we restore it from the context
+		let mut expected = kernel.features;
+		match &mut expected {
+			KernelFeatures::Plain { fee }
+			| KernelFeatures::HeightLocked { fee, .. }
+			| KernelFeatures::NoRecentDuplicate { fee, .. } => *fee = self.fee_fields,
+			KernelFeatures::Coinbase => return Err(invalid),
+		}
+		if self.kernel_features()? != expected {
+			return Err(invalid);
+		}
+		Ok(())
+	}
+
 	/// This is the msg that we will sign as part of the tx kernel.
 	pub fn msg_to_sign(&self) -> Result<secp::Message, Error> {
 		let msg = self.kernel_features()?.kernel_sig_msg()?;
@@ -942,6 +961,8 @@ pub fn tx_from_slate_v4(slate: &SlateV4) -> Option<Transaction> {
 	let secp = secp.lock();
 	let mut calc_slate = Slate::blank(2, false);
 	calc_slate.fee_fields = slate.fee;
+	calc_slate.kernel_features = slate.feat;
+	calc_slate.kernel_features_args = slate.feat_args.as_ref().map(KernelFeaturesArgs::from);
 	for d in slate.sigs.iter() {
 		calc_slate.participant_data.push(ParticipantData {
 			public_blind_excess: d.xs,
@@ -958,17 +979,7 @@ pub fn tx_from_slate_v4(slate: &SlateV4) -> Option<Transaction> {
 		Err(_) => Signature::from_raw_data(&[0; 64]).unwrap(),
 	};
 	let kernel = TxKernel {
-		features: match slate.feat {
-			0 => KernelFeatures::Plain { fee: slate.fee },
-			1 => KernelFeatures::HeightLocked {
-				fee: slate.fee,
-				lock_height: match slate.feat_args.as_ref() {
-					Some(a) => a.lock_hgt,
-					None => 0,
-				},
-			},
-			_ => KernelFeatures::Plain { fee: slate.fee },
-		},
+		features: calc_slate.kernel_features().ok()?,
 		excess,
 		excess_sig,
 	};

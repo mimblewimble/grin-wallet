@@ -190,6 +190,26 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	)?;
 	assert_eq!(slate.state, SlateState::Invoice3);
 
+	// Older invoice writers saved the file without a log reference
+	for state in [None, Some(SlateState::Invoice3)] {
+		let id = {
+			wallet_inst!(wallet2, w);
+			let parent = w.parent_key_id();
+			let mut tx = w.get_tx_log_entry(&slate.id, &parent)?.unwrap();
+			tx.stored_tx = None;
+			tx.tx_slate_state = state;
+			let id = tx.id;
+			let mut batch = w.batch(mask2)?;
+			batch.save_tx_log_entry(tx, &parent)?;
+			batch.commit()?;
+			id
+		};
+		for (tx_id, slate_id) in [(Some(id), None), (None, Some(&slate.id))] {
+			let stored = api2.get_stored_tx(mask2, tx_id, slate_id)?.unwrap();
+			assert_eq!(stored.tx, slate.tx);
+		}
+	}
+
 	// wallet 1 posts so wallet 2 doesn't get the mined amount
 	api1.post_tx(mask1, &slate, false)?;
 	_bh += 1;

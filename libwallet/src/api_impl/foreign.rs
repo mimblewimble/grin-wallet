@@ -188,6 +188,7 @@ where
 	let mut stored_cutoff: Option<u64> = None;
 	let mut issued = false;
 	let mut older_invoice = false;
+	let mut has_stored_tx = false;
 	for entry in w.tx_log_iter()? {
 		let entry = entry?;
 		if entry.tx_slate_id == Some(slate.id)
@@ -195,6 +196,7 @@ where
 				entry.tx_type,
 				TxLogEntryType::TxSent | TxLogEntryType::TxReceived
 			) {
+			has_stored_tx |= entry.stored_tx.is_some();
 			if entry.tx_type == TxLogEntryType::TxReceived {
 				match entry.tx_slate_state {
 					Some(SlateState::Invoice1 | SlateState::Invoice2) => issued = true,
@@ -252,6 +254,13 @@ where
 	} else {
 		None
 	};
+
+	if has_stored_tx {
+		let tx = w
+			.get_stored_tx(&sl.id.to_string())?
+			.ok_or_else(|| Error::StoredTx("Missing stored transaction".into()))?;
+		sl.check_kernel_features(&tx)?;
+	}
 
 	if sl.state == SlateState::Invoice2 {
 		// Only an invoice issued by this wallet can be finalized.

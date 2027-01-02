@@ -174,7 +174,8 @@ where
 
 	let keychain = wallet.keychain(keychain_mask)?;
 
-	let tx_entry = {
+	wallet.store_tx(&slate.id.to_string(), slate.tx_or_err()?)?;
+	{
 		let lock_inputs = context.get_inputs();
 		let slate_id = slate.id;
 		let height = current_height;
@@ -185,7 +186,8 @@ where
 		t.tx_slate_id = Some(slate_id);
 		t.tx_slate_state = Some(slate.state.clone());
 		let filename = format!("{}.grintx", slate_id);
-		t.stored_tx = Some(filename);
+		// Trust a late-lock reply only after successful finalization
+		t.stored_tx = (!late_lock).then_some(filename);
 		t.fee = context.fee;
 		t.ttl_cutoff_height = context.auto_cancel_height(slate, None);
 
@@ -255,15 +257,9 @@ where
 		if late_lock {
 			batch.save_private_context(slate_id.as_bytes(), context)?;
 		}
-		batch.save_tx_log_entry(t.clone(), &parent_key_id)?;
-		batch.commit()?;
-		t
-	};
-	wallet.store_tx(
-		&format!("{}", tx_entry.tx_slate_id.unwrap()),
-		slate.tx_or_err()?,
-	)?;
-	Ok(())
+		batch.save_tx_log_entry(t, &parent_key_id)?;
+		batch.commit()
+	}
 }
 
 /// Creates a new output in the wallet for the recipient,
