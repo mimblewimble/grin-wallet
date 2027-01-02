@@ -451,6 +451,10 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	)?;
 	assert_eq!(payment.ttl_cutoff_height, payer_cutoff);
 	api1.tx_lock_outputs(mask1, &payment)?;
+	assert_eq!(
+		api1.finalize_tx(mask1, &payment).unwrap_err(),
+		libwallet::Error::SlateState
+	);
 	let finalized_invoice = api2.finalize_tx(mask2, &payment)?;
 	assert_eq!(finalized_invoice.ttl_cutoff_height, payer_cutoff);
 	assert_eq!(finalized_invoice.state, libwallet::SlateState::Invoice3);

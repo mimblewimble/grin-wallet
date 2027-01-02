@@ -170,6 +170,22 @@ fn invoice_tx_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 	}
 
 	assert_eq!(
+		api1.finalize_tx(mask1, &slate).unwrap_err(),
+		libwallet::Error::SlateState
+	);
+
+	// Pending invoice change must stay unavailable even with zero confirmations.
+	let args = InitTxArgs {
+		amount: reward,
+		minimum_confirmations: 0,
+		..Default::default()
+	};
+	assert!(matches!(
+		api1.init_send_tx(mask1, args),
+		Err(libwallet::Error::NotEnoughFunds { available: 0, .. })
+	));
+
+	assert_eq!(
 		api2.tx_lock_outputs(mask2, &slate),
 		Err(libwallet::Error::SlateState)
 	);
