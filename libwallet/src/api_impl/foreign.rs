@@ -26,7 +26,7 @@ use crate::{
 	address, BlockFees, CbData, Context, Error, NodeClient, Slate, SlateState, TxLogEntryType,
 	VersionInfo,
 };
-use grin_core::core::{FeeFields, KernelFeatures};
+use grin_core::core::FeeFields;
 use grin_keychain::Keychain;
 use grin_util::secp::key::SecretKey;
 
@@ -253,31 +253,9 @@ where
 		None
 	};
 
-	// Check if provided kernel features differ from stored.
 	// TODO: Store tx at log entry in the future to make this check always valid
-	if let Ok(Some(tx)) = w.get_stored_tx(sl.id.to_string().as_str()) {
-		let slate_tx = sl.tx_or_err()?;
-		let stored_kernels = tx.body.kernels();
-		let slate_kernels = slate_tx.body.kernels();
-		if stored_kernels.len() != slate_kernels.len() {
-			return Err(Error::KernelFeaturesMissing(
-				"Provided kernel features differ from stored".to_string(),
-			));
-		}
-		for (i, k) in stored_kernels.iter().enumerate() {
-			let slate_kernel = slate_kernels.get(i).unwrap();
-			let same_features = match k.features {
-				KernelFeatures::Plain { .. } => slate_kernel.is_plain(),
-				KernelFeatures::Coinbase => slate_kernel.is_coinbase(),
-				KernelFeatures::HeightLocked { .. } => slate_kernel.is_height_locked(),
-				KernelFeatures::NoRecentDuplicate { .. } => slate_kernel.is_nrd(),
-			};
-			if !same_features {
-				return Err(Error::KernelFeaturesMissing(
-					"Provided kernel features differ from stored".to_string(),
-				));
-			}
-		}
+	if let Ok(Some(tx)) = w.get_stored_tx(&sl.id.to_string()) {
+		sl.check_kernel_features(&tx)?;
 	}
 
 	if sl.state == SlateState::Invoice2 {

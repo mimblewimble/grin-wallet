@@ -196,6 +196,15 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 			}
 		}
 		api1.tx_lock_outputs(mask1, &slate)?;
+		let mut s = slate.clone();
+		s.kernel_features_args.get_or_insert_default().lock_height = 42;
+		for feature in [2, 3] {
+			s.kernel_features = feature;
+			assert_eq!(
+				api1.finalize_tx(mask1, &s).unwrap_err(),
+				libwallet::Error::InvalidKernelFeatures(feature)
+			);
+		}
 		slate = api1.finalize_tx(mask1, &slate)?;
 		assert_eq!(slate.state, SlateState::Standard3);
 

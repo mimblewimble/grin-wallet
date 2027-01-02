@@ -363,6 +363,25 @@ impl Slate {
 		}
 	}
 
+	pub(crate) fn check_kernel_features(&self, stored: &Transaction) -> Result<(), Error> {
+		let invalid = Error::InvalidKernelFeatures(self.kernel_features);
+		let ([kernel], [_]) = (stored.kernels(), self.tx_or_err()?.kernels()) else {
+			return Err(invalid);
+		};
+		// Standard2 clears the fee until we restore it from the context
+		let mut expected = kernel.features;
+		match &mut expected {
+			KernelFeatures::Plain { fee }
+			| KernelFeatures::HeightLocked { fee, .. }
+			| KernelFeatures::NoRecentDuplicate { fee, .. } => *fee = self.fee_fields,
+			KernelFeatures::Coinbase => return Err(invalid),
+		}
+		if self.kernel_features()? != expected {
+			return Err(invalid);
+		}
+		Ok(())
+	}
+
 	/// This is the msg that we will sign as part of the tx kernel.
 	pub fn msg_to_sign(&self) -> Result<secp::Message, Error> {
 		let msg = self.kernel_features()?.kernel_sig_msg()?;
