@@ -434,9 +434,12 @@ impl Writeable for SlateV4Bin {
 		if v4.ver.version != 4 {
 			return Err(grin_ser::Error::UnsupportedProtocolVersion);
 		}
-		if v4.feat == KernelFeatures::NO_RECENT_DUPLICATE_U8 {
+		if !matches!(
+			v4.feat,
+			KernelFeatures::PLAIN_U8 | KernelFeatures::HEIGHT_LOCKED_U8
+		) {
 			return Err(grin_ser::Error::IOErr(
-				"NRD kernels are not supported in V4 binary slates".into(),
+				"Unsupported kernel features in V4 binary slates".into(),
 				std::io::ErrorKind::InvalidData,
 			));
 		}
@@ -461,11 +464,10 @@ impl Writeable for SlateV4Bin {
 		.write(writer)?;
 		// Write lock height for height locked kernels
 		if v4.feat == KernelFeatures::HEIGHT_LOCKED_U8 {
-			let lock_hgt = match &v4.feat_args {
-				Some(l) => l.lock_hgt,
-				None => 0,
+			let Some(args) = &v4.feat_args else {
+				return Err(grin_ser::Error::CorruptedData);
 			};
-			writer.write_u64(lock_hgt)?;
+			writer.write_u64(args.lock_hgt)?;
 		}
 		Ok(())
 	}

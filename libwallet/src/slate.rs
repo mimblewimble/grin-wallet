@@ -212,15 +212,16 @@ impl Slate {
 	/// Recieve a slate, upgrade it to the latest version internally
 	/// Throw error if this can't be done
 	pub fn deserialize_upgrade(slate_json: &str) -> Result<Slate, Error> {
-		let v_slate: VersionedSlate =
-			serde_json::from_str(slate_json).map_err(|_| Error::SlateVersionParse)?;
-		Slate::upgrade(v_slate)
+		serde_json::from_str::<VersionedSlate>(slate_json)
+			.map(Self::from)
+			.map_err(|_| Error::SlateVersionParse)
 	}
 
 	/// Upgrade a versioned slate
 	pub fn upgrade(v_slate: VersionedSlate) -> Result<Slate, Error> {
-		let VersionedSlate::V4(v4) = v_slate;
-		Ok(v4.into())
+		let slate = Self::from(v_slate);
+		slate.kernel_features()?;
+		Ok(slate)
 	}
 	/// Compact the slate for initial sending, storing the excess + offset explicit
 	/// and removing my input/output data
@@ -276,26 +277,19 @@ impl Slate {
 		kernel_features: KernelFeatures,
 	) -> Result<Slate, Error> {
 		let feature = kernel_features.as_u8();
-		let (fee_fields, kernel_features_args) = match kernel_features {
+		let (fee, height) = match kernel_features {
 			KernelFeatures::Plain { fee } => (fee, None),
 			KernelFeatures::Coinbase => return Err(Error::InvalidKernelFeatures(feature)),
-			KernelFeatures::HeightLocked { fee, lock_height } => {
-				(fee, Some(KernelFeaturesArgs { lock_height }))
-			}
+			KernelFeatures::HeightLocked { fee, lock_height } => (fee, Some(lock_height)),
 			KernelFeatures::NoRecentDuplicate {
 				fee,
 				relative_height,
-			} => (
-				fee,
-				Some(KernelFeaturesArgs {
-					lock_height: relative_height.into(),
-				}),
-			),
+			} => (fee, Some(relative_height.into())),
 		};
 		let mut slate = Slate::blank(num_participants, is_invoice);
-		slate.fee_fields = fee_fields;
+		slate.fee_fields = fee;
 		slate.kernel_features = feature;
-		slate.kernel_features_args = kernel_features_args;
+		slate.kernel_features_args = height.map(|lock_height| KernelFeaturesArgs { lock_height });
 		slate.update_kernel()?;
 		Ok(slate)
 	}
@@ -365,31 +359,37 @@ impl Slate {
 		self.add_participant_info(keychain, context, None)
 	}
 
+	fn kernel_features(&self) -> Result<KernelFeatures, Error> {
+		Self::parse_kernel_features(
+			self.kernel_features,
+			self.fee_fields,
+			self.kernel_features_args.as_ref().map(|a| a.lock_height),
+		)
+	}
+
 	// Build kernel features based on variant and associated data.
 	// 0: plain
 	// 1: coinbase (invalid)
 	// 2: height_locked (with associated lock_height)
 	// 3: NRD (with associated relative_height)
 	// Any other value is invalid.
-	fn kernel_features(&self) -> Result<KernelFeatures, Error> {
-		match self.kernel_features {
-			0 => Ok(KernelFeatures::Plain {
-				fee: self.fee_fields,
+	pub(crate) fn parse_kernel_features(
+		feature: u8,
+		fee: FeeFields,
+		height: Option<u64>,
+	) -> Result<KernelFeatures, Error> {
+		let lock_height =
+			|| height.ok_or_else(|| Error::KernelFeaturesMissing("lock_height".into()));
+		match feature {
+			KernelFeatures::PLAIN_U8 => Ok(KernelFeatures::Plain { fee }),
+			KernelFeatures::COINBASE_U8 => Err(Error::InvalidKernelFeatures(feature)),
+			KernelFeatures::HEIGHT_LOCKED_U8 => Ok(KernelFeatures::HeightLocked {
+				fee,
+				lock_height: lock_height()?,
 			}),
-			1 => Err(Error::InvalidKernelFeatures(1)),
-			2 => Ok(KernelFeatures::HeightLocked {
-				fee: self.fee_fields,
-				lock_height: match &self.kernel_features_args {
-					Some(a) => a.lock_height,
-					None => return Err(Error::KernelFeaturesMissing("lock_height".to_string())),
-				},
-			}),
-			3 => Ok(KernelFeatures::NoRecentDuplicate {
-				fee: self.fee_fields,
-				relative_height: match &self.kernel_features_args {
-					Some(a) => NRDRelativeHeight::new(a.lock_height)?,
-					None => return Err(Error::KernelFeaturesMissing("lock_height".to_string())),
-				},
+			KernelFeatures::NO_RECENT_DUPLICATE_U8 => Ok(KernelFeatures::NoRecentDuplicate {
+				fee,
+				relative_height: NRDRelativeHeight::new(lock_height()?)?,
 			}),
 			n => Err(Error::UnknownKernelFeatures(n)),
 		}
@@ -567,7 +567,7 @@ impl Slate {
 	/// Checks the fees in the transaction in the given slate are valid
 	fn check_fees(&self) -> Result<(), Error> {
 		let tx = self.tx_or_err()?;
-		// double-check the fee amount included in the partial tx
+		// double check the fee amount included in the partial tx
 		// we don't necessarily want to just trust the sender
 		// we could just overwrite the fee here (but we won't) due to the sig
 		let fee = tx_fee(tx.inputs().len(), tx.outputs().len(), tx.kernels().len());
@@ -594,7 +594,7 @@ impl Slate {
 		Ok(())
 	}
 
-	/// Verifies all the partial signatures in the Slate are valid
+	/// Verifies all of the partial signatures in the Slate are valid
 	fn verify_part_sigs(&self, secp: &secp::Secp256k1) -> Result<(), Error> {
 		// collect public nonces
 		for p in self.participant_data.iter() {
@@ -658,7 +658,11 @@ impl Slate {
 	}
 
 	/// builds a final transaction after the aggregated sig exchange
-	fn finalize_transaction<K>(&mut self, keychain: &K, final_sig: &Signature) -> Result<(), Error>
+	fn finalize_transaction<K>(
+		&mut self,
+		keychain: &K,
+		final_sig: &secp::Signature,
+	) -> Result<(), Error>
 	where
 		K: Keychain,
 	{
@@ -982,19 +986,18 @@ pub fn tx_from_slate_v4(slate: &SlateV4) -> Option<Transaction> {
 			part_sig: d.part,
 		});
 	}
-	let excess = calc_slate
-		.calc_excess(&secp)
-		.unwrap_or_else(|_| Commitment::from_vec(vec![0]));
-	let excess_sig = calc_slate
-		.finalize_signature(&secp)
-		.unwrap_or_else(|_| Signature::from_raw_data(&[0; 64]).unwrap());
-	let features = match calc_slate.kernel_features() {
-		Ok(f) => f,
-		Err(e) => {
-			error!("Kernel features error: {}", e);
-			return None;
-		}
+	let excess = match calc_slate.calc_excess(&secp) {
+		Ok(e) => e,
+		Err(_) => Commitment::from_vec(vec![0]),
 	};
+	let excess_sig = match calc_slate.finalize_signature(&secp) {
+		Ok(s) => s,
+		Err(_) => Signature::from_raw_data(&[0; 64]).unwrap(),
+	};
+	let features = calc_slate
+		.kernel_features()
+		.inspect_err(|e| error!("Kernel features error: {}", e))
+		.ok()?;
 	let kernel = TxKernel {
 		features,
 		excess,

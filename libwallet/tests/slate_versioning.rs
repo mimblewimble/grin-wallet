@@ -32,31 +32,27 @@ fn roundtrip() {
 		},
 	];
 
-	for expected_features in features {
-		let slate = Slate::blank_with_kernel_features(2, false, expected_features).unwrap();
-		let expected_args = slate.kernel_features_args.clone();
+	for expected in features {
+		let slate = Slate::blank_with_kernel_features(2, false, expected).unwrap();
+		assert_eq!(slate.kernel_features, expected.as_u8());
+		assert_eq!(slate.tx_or_err().unwrap().kernels()[0].features, expected);
+		let check = |decoded: Slate| {
+			assert_eq!(decoded.kernel_features, expected.as_u8());
+			assert_eq!(decoded.kernel_features_args, slate.kernel_features_args);
+			assert_eq!(decoded.tx.unwrap().kernels()[0].features, expected);
+		};
 
 		let versioned = VersionedSlate::into_version(slate.clone(), SlateVersion::V4).unwrap();
 		let json = serde_json::to_string(&versioned).unwrap();
 		let versioned: VersionedSlate = serde_json::from_str(&json).unwrap();
-		let json_slate: Slate = versioned.into();
-		assert_eq!(json_slate.kernel_features_args, expected_args);
-		assert_eq!(
-			json_slate.tx.unwrap().kernels()[0].features,
-			expected_features
-		);
+		check(versioned.into());
 
-		if matches!(expected_features, KernelFeatures::NoRecentDuplicate { .. }) {
+		if expected.is_nrd() {
 			assert!(slate.create_slatepack(None, vec![]).is_err());
 			continue;
 		}
 		let slatepack = slate.create_slatepack(None, vec![]).unwrap();
-		let slatepack_slate = slatepack.get_slate().unwrap();
-		assert_eq!(slatepack_slate.kernel_features_args, expected_args);
-		assert_eq!(
-			slatepack_slate.tx.unwrap().kernels()[0].features,
-			expected_features
-		);
+		check(slatepack.get_slate().unwrap());
 	}
 }
 
@@ -81,25 +77,23 @@ fn binary_features() {
 }
 
 #[test]
-fn kernel_features() {
-	let fee = FeeFields::new(0, 42).unwrap();
-	let features = [
-		KernelFeatures::Plain { fee },
-		KernelFeatures::HeightLocked {
-			fee,
-			lock_height: 500_000,
-		},
-		KernelFeatures::NoRecentDuplicate {
-			fee,
-			relative_height: NRDRelativeHeight::new(10).unwrap(),
-		},
-	];
-
-	for expected_features in features {
-		let slate = Slate::blank_with_kernel_features(2, false, expected_features).unwrap();
-		assert_eq!(slate.kernel_features, expected_features.as_u8());
-		assert_eq!(slate.tx.unwrap().kernels()[0].features, expected_features);
+fn invalid_kernel_features() {
+	let mut slate = Slate::blank(2, false);
+	for feature in [KernelFeatures::COINBASE_U8, 4] {
+		slate.kernel_features = feature;
+		assert!(slate.create_slatepack(None, vec![]).is_err());
 	}
+	slate.kernel_features = KernelFeatures::HEIGHT_LOCKED_U8;
+	assert!(slate.create_slatepack(None, vec![]).is_err());
+	let json = serde_json::to_string(&slate).unwrap();
+	assert!(Slate::deserialize_upgrade(&json).is_err());
+
+	slate.kernel_features = KernelFeatures::NO_RECENT_DUPLICATE_U8;
+	slate.kernel_features_args = Some(Default::default());
+	let versioned = VersionedSlate::into_version(slate, SlateVersion::V4).unwrap();
+	let json = serde_json::to_string(&versioned).unwrap();
+	assert!(serde_json::from_str::<VersionedSlate>(&json).is_err());
+	assert!(Slate::upgrade(versioned).is_err());
 
 	assert!(matches!(
 		Slate::blank_with_kernel_features(2, false, KernelFeatures::Coinbase),
