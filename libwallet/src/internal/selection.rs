@@ -174,7 +174,8 @@ where
 
 	let keychain = wallet.keychain(keychain_mask)?;
 
-	let tx_entry = {
+	wallet.store_tx(&slate.id.to_string(), slate.tx_or_err()?)?;
+	{
 		let lock_inputs = context.get_inputs();
 		let slate_id = slate.id;
 		let height = current_height;
@@ -255,15 +256,9 @@ where
 		if late_lock {
 			batch.save_private_context(slate_id.as_bytes(), context)?;
 		}
-		batch.save_tx_log_entry(t.clone(), &parent_key_id)?;
-		batch.commit()?;
-		t
-	};
-	wallet.store_tx(
-		&format!("{}", tx_entry.tx_slate_id.unwrap()),
-		slate.tx_or_err()?,
-	)?;
-	Ok(())
+		batch.save_tx_log_entry(t, &parent_key_id)?;
+		batch.commit()
+	}
 }
 
 /// Creates a new output in the wallet for the recipient,

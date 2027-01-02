@@ -26,6 +26,7 @@ use self::core::global;
 use self::libwallet::{InitTxArgs, OutputStatus, Slate, SlateState, GRIN_BLOCK_HEADER_VERSION};
 use impls::test_framework::{self, LocalWalletClient};
 use std::convert::TryInto;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -205,7 +206,21 @@ fn basic_transaction_api(test_dir: &'static str) -> Result<(), libwallet::Error>
 				libwallet::Error::InvalidKernelFeatures(feature)
 			);
 		}
-		slate = api1.finalize_tx(mask1, &slate)?;
+		let path = PathBuf::from(test_dir)
+			.join("wallet1/wallet_data/saved_txs")
+			.join(format!("{}.grintx", slate.id));
+		let original = fs::read(&path)?;
+		let finalize = || api1.finalize_tx(mask1, &slate);
+		fs::remove_file(&path)?;
+		assert!(matches!(finalize(), Err(libwallet::Error::IO(_))));
+		for invalid in ["zz", "€x"] {
+			fs::write(&path, invalid)?;
+			assert!(matches!(finalize(), Err(libwallet::Error::StoredTx(_))));
+		}
+		fs::write(&path, "00")?;
+		assert!(matches!(finalize(), Err(libwallet::Error::Deser(_))));
+		fs::write(&path, original)?;
+		slate = finalize()?;
 		assert_eq!(slate.state, SlateState::Standard3);
 
 		// Check we have a single kernel and that it is a Plain kernel (no lock_height).
