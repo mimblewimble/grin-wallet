@@ -24,9 +24,10 @@ use crate::slate_versions::SlateVersion;
 use crate::slatepack::SlatepackAddressIndex;
 use crate::{
 	address, BlockFees, CbData, Context, Error, NodeClient, Slate, SlateState, TxLogEntryType,
-	VersionInfo,
+	VersionInfo, WalletInitStatus,
 };
 use grin_core::core::FeeFields;
+use grin_core::libtx::{build, proof::ProofBuilder};
 use grin_keychain::Keychain;
 use grin_util::secp::key::SecretKey;
 
@@ -76,6 +77,23 @@ pub fn receive_tx<C, K>(
 	slate: &Slate,
 	dest_acct_name: Option<&str>,
 	use_test_rng: bool,
+) -> Result<Slate, Error>
+where
+	C: NodeClient,
+	K: Keychain,
+{
+	receive_tx_with(w, keychain_mask, slate, dest_acct_name, use_test_rng, false)
+}
+
+/// As [`receive_tx`]. If `stateless`, only the child index moves on, and the
+/// scan adds the output and its log entry once it is on chain.
+pub fn receive_tx_with<C, K>(
+	w: &mut WalletBackend<C, K>,
+	keychain_mask: Option<&SecretKey>,
+	slate: &Slate,
+	dest_acct_name: Option<&str>,
+	use_test_rng: bool,
+	stateless: bool,
 ) -> Result<Slate, Error>
 where
 	C: NodeClient,
@@ -133,15 +151,36 @@ where
 
 	ret_slate.tx = Some(Slate::empty_transaction());
 
-	let context = tx::add_output_to_slate(
-		w,
-		keychain_mask,
-		&mut ret_slate,
-		height,
-		&parent_key_id,
-		log_cutoff,
-		use_test_rng,
-	)?;
+	let context = if stateless {
+		if matches!(w.init_status()?, WalletInitStatus::InitNoScanning) {
+			// a wallet never refreshed would start its scan near the tip
+			let mut batch = w.batch(keychain_mask)?;
+			batch.save_init_status(WalletInitStatus::InitNeedsScanning)?;
+			batch.commit()?;
+		}
+		let key_id = w.next_child_for(keychain_mask, &parent_key_id)?;
+		ret_slate.add_transaction_elements(
+			&keychain,
+			&ProofBuilder::new(&keychain),
+			vec![build::output(slate.amount, key_id.clone())],
+		)?;
+		let mut context = Context::new(keychain.secp(), &parent_key_id, use_test_rng, false);
+		context.add_output(&key_id, &None, slate.amount);
+		ret_slate.fill_round_1(&keychain, &mut context)?;
+		context.initial_sec_key = context.sec_key.clone();
+		ret_slate.fill_round_2(&keychain, &context.sec_key, &context.sec_nonce)?;
+		context
+	} else {
+		tx::add_output_to_slate(
+			w,
+			keychain_mask,
+			&mut ret_slate,
+			height,
+			&parent_key_id,
+			log_cutoff,
+			use_test_rng,
+		)?
+	};
 
 	// Add our contribution to the offset
 	ret_slate.adjust_offset(&keychain, &context)?;
@@ -168,7 +207,9 @@ where
 	ret_slate.remove_other_sigdata(&keychain, &context.sec_nonce, &context.sec_key)?;
 
 	ret_slate.state = SlateState::Standard2;
-	update_tx_slate_state(w, keychain_mask, &parent_key_id, &ret_slate)?;
+	if !stateless {
+		update_tx_slate_state(w, keychain_mask, &parent_key_id, &ret_slate)?;
+	}
 
 	Ok(ret_slate)
 }

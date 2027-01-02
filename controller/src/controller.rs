@@ -923,7 +923,9 @@ where
 		config_path: ConfigPath,
 		test_mode: bool,
 	) -> Result<Response<ApiBody>, Error> {
-		let api = Foreign::new(wallet, config_path, mask, Some(check_middleware), test_mode);
+		let config = get_global_config(&config_path.get());
+		let mut api = Foreign::new(wallet, config_path, mask, Some(check_middleware), test_mode);
+		api.stateless = config.is_ok_and(|c| c.members.wallet.stateless_receive == Some(true));
 		let res = Self::call_api(req, api).await?;
 		Ok(json_response_pretty(&res))
 	}

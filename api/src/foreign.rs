@@ -72,6 +72,8 @@ where
 	middleware: Option<ForeignCheckMiddleware>,
 	/// Stored keychain mask (in case the stored wallet seed is tokenized)
 	keychain_mask: Option<SecretKey>,
+	/// Answer payments without saving them until they are on chain
+	pub stateless: bool,
 }
 
 impl<'a, L, C, K> Foreign<'a, L, C, K>
@@ -176,6 +178,7 @@ where
 			doctest_mode,
 			middleware,
 			keychain_mask,
+			stateless: false,
 		}
 	}
 
@@ -256,6 +259,12 @@ where
 	/// }
 	/// ```
 	pub fn build_coinbase(&self, block_fees: &BlockFees) -> Result<CbData, Error> {
+		if self.stateless {
+			// it saves an output at every call
+			return Err(Error::GenericError(
+				"Coinbase is off: stateless_receive".into(),
+			));
+		}
 		let mut w_lock = self.wallet_inst.lock();
 		let w = w_lock.lc_provider()?.wallet_inst()?;
 		if let Some(m) = self.middleware.as_ref() {
@@ -306,7 +315,8 @@ where
 	///
 	/// # Remarks
 	///
-	/// * This method will store a partially completed transaction in the wallet's transaction log.
+	/// * This method will store a partially completed transaction in the wallet's transaction log,
+	///   unless [`stateless`](struct.Foreign.html#structfield.stateless) is set.
 	///
 	/// # Example
 	/// Set up as in [new](struct.Foreign.html#method.new) method above.
@@ -345,12 +355,13 @@ where
 			)?;
 		}
 		let parent_key_id = w.parent_key_id_for(dest_acct_name)?;
-		let ret_slate = foreign::receive_tx(
+		let ret_slate = foreign::receive_tx_with(
 			w,
 			self.keychain_mask.as_ref(),
 			slate,
 			dest_acct_name,
 			self.doctest_mode,
+			self.stateless,
 		)?;
 		drop(w_lock);
 		match r_addr {
@@ -364,6 +375,7 @@ where
 				}
 				let res = try_slatepack_sync_workflow(&ret_slate, &a, &tc, true);
 				match res {
+					Ok(s) if self.stateless => Ok(s),
 					Ok(s) => {
 						let mut w_lock = self.wallet_inst.lock();
 						let w = w_lock.lc_provider()?.wallet_inst()?;

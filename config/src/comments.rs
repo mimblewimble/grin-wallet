@@ -126,6 +126,15 @@ fn comments() -> HashMap<String, String> {
 		.to_string(),
 	);
 	retval.insert(
+		"stateless_receive".to_string(),
+		"
+#Answer incoming payments without saving them until they are on chain.
+#For public addresses: abandoned requests leave nothing in the wallet.
+#Not for mining: build_coinbase is refused.
+"
+		.to_string(),
+	);
+	retval.insert(
 		"[logging]".to_string(),
 		"
 #Type of proxy, eg \"socks4\", \"socks5\", \"http\", \"https\"

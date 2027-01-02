@@ -702,20 +702,20 @@ where
 	K: Keychain,
 {
 	let mut client = wallet.w2n_client().clone();
-	let mut ids = HashSet::new();
+	let mut lost = HashMap::new();
 
 	// Get transaction IDs for outputs that are no longer unspent
-	for (commit, (_, _, tx_id, was_unspent)) in wallet_outputs {
+	for (commit, (id, mmr_index, tx_id, was_unspent)) in wallet_outputs {
 		if let Some(tx_id) = *tx_id {
 			if *was_unspent && !api_outputs.contains_key(commit) {
-				ids.insert(tx_id);
+				lost.insert(tx_id, (commit, wallet.get(id, mmr_index)?.height));
 			}
 		}
 	}
 
 	// Get corresponding kernels
 	let mut bad_records = 0;
-	let kernels = wallet
+	let txs = wallet
 		.tx_log_iter()?
 		.filter(|tx| {
 			if tx.is_err() {
@@ -725,20 +725,29 @@ where
 		})
 		.map(|t| t.unwrap())
 		.filter(|t| {
-			ids.contains(&t.id)
+			lost.contains_key(&t.id)
 				&& t.parent_key_id == *parent_key_id
 				&& t.tx_type == TxLogEntryType::TxReceived
 		})
-		.filter_map(|t| {
-			t.kernel_excess
-				.map(|e| (t.id, e, t.kernel_lookup_min_height))
-		});
+		.collect::<Vec<_>>();
 
 	// Check each of the kernels on-chain
 	let mut reverted = HashSet::new();
-	for (id, excess, min_height) in kernels {
-		if client.get_kernel(&excess, min_height, None)?.is_none() {
-			reverted.insert(id);
+	for t in txs {
+		let gone = match t.kernel_excess {
+			Some(excess) => client
+				.get_kernel(&excess, t.kernel_lookup_min_height, None)?
+				.is_none(),
+			// Found by a scan, without its kernel: an output that was spent is
+			// still listed in its block, unless a re-org replaced the block
+			None => {
+				let (commit, height) = lost[&t.id];
+				let outputs = client.get_block_outputs(height)?;
+				outputs.is_some_and(|o| !o.contains(commit))
+			}
+		};
+		if gone {
+			reverted.insert(t.id);
 		}
 	}
 

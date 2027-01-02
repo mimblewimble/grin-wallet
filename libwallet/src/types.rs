@@ -158,6 +158,11 @@ pub trait NodeClient: Send + Sync + Clone {
 	/// retrieves the current tip (height, hash) from the specified grin node
 	fn get_chain_tip(&self) -> Result<(u64, String), Error>;
 
+	/// Outputs created in the block at this height, if the node still has it
+	fn get_block_outputs(&self, _height: u64) -> Result<Option<Vec<pedersen::Commitment>>, Error> {
+		Ok(None)
+	}
+
 	/// Get a kernel and the height of the block it's included in. Returns
 	/// (tx_kernel, height, mmr_index)
 	fn get_kernel(
