@@ -19,6 +19,7 @@ extern crate grin_wallet_impls as impls;
 extern crate grin_wallet_libwallet as libwallet;
 
 use grin_core as core;
+use std::fs;
 use std::path::PathBuf;
 
 use self::libwallet::InitTxArgs;
@@ -147,9 +148,24 @@ fn file_repost_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error>
 
 	// Now repost from cached
 	let (_, txs) = api1.retrieve_txs(mask1, true, None, Some(slate.id), None)?;
-	println!("TXS[0]: {:?}", txs[0]);
-	let stored_tx = api1.get_stored_tx(mask1, None, Some(&txs[0].tx_slate_id.unwrap()))?;
-	println!("Stored tx: {:?}", stored_tx);
+	let id = txs[0].tx_slate_id.unwrap();
+	let read_tx = || api1.get_stored_tx(mask1, None, Some(&id));
+	let stored_tx = read_tx()?;
+	let path = PathBuf::from(test_dir)
+		.join("wallet1/wallet_data/saved_txs")
+		.join(format!("{}.grintx", id));
+	let original = fs::read_to_string(&path)?;
+	for invalid in ["zz", "0é0"] {
+		fs::write(&path, invalid)?;
+		assert_eq!(
+			read_tx().unwrap_err(),
+			libwallet::Error::StoredTx("Invalid transaction hex".into())
+		);
+	}
+	fs::write(&path, &original[..original.len() - 2])?;
+	assert!(matches!(read_tx(), Err(libwallet::Error::Deser(_))));
+	fs::write(&path, original)?;
+	assert_eq!(read_tx()?.unwrap().tx, stored_tx.as_ref().unwrap().tx);
 	api1.post_tx(mask1, &slate, false)?;
 	bh += 1;
 
