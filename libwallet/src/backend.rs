@@ -928,6 +928,21 @@ where
 		parent_id: &Identifier,
 	) -> Result<(), Error> {
 		let tx_log_key = to_key_u64(parent_id.to_bytes(), tx_in.id as u64);
+		let previous: Option<TxLogEntry> =
+			self.db
+				.get_ser(Some(TX_LOG_ENTRY_PREFIX), &tx_log_key, None)?;
+		if previous.and_then(|tx| tx.confirmed_height) != tx_in.confirmed_height {
+			let scanned: Option<ScannedBlockInfo> =
+				self.db
+					.get_ser(Some(LAST_SCANNED_BLOCK), LAST_SCANNED_KEY.as_bytes(), None)?;
+			if let Some(mut scanned) = scanned {
+				if tx_in.confirmed_height.is_none_or(|h| h <= scanned.height) {
+					scanned.hash.clear();
+					self.save_last_scanned_block(scanned)?;
+				}
+			}
+		}
+
 		self.db
 			.put_ser(Some(TX_LOG_ENTRY_PREFIX), &tx_log_key, &tx_in)?;
 		Ok(())
