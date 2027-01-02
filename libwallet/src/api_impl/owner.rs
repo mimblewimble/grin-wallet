@@ -1099,7 +1099,6 @@ where
 }
 
 /// get stored tx
-/// crashes if stored tx has total fees exceeding 2^40 nanogrin
 pub fn get_stored_tx<C, K>(
 	w: &WalletBackend<C, K>,
 	tx_id: Option<u32>,
@@ -1132,11 +1131,17 @@ where
 	let tx_res = w.get_stored_tx(&format!("{}", id))?;
 	match tx_res {
 		Some(tx) => {
-			let mut slate = Slate::blank(2, false);
-			slate.tx = Some(tx.clone());
-			slate.fee_fields = tx.aggregate_fee_fields().unwrap(); // apply fee mask past HF4
+			let mut slate = match tx.kernels() {
+				[kernel] => Slate::blank_with_kernel_features(2, false, kernel.features)?,
+				_ => {
+					let mut slate = Slate::blank(2, false);
+					slate.fee_fields = tx.aggregate_fee_fields()?;
+					slate
+				}
+			};
 			slate.id = id;
-			slate.offset = tx.offset;
+			slate.offset = tx.offset.clone();
+			slate.tx = Some(tx);
 			slate.state = SlateState::Standard3;
 			Ok(Some(slate))
 		}

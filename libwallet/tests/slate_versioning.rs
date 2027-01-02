@@ -11,8 +11,95 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! core::libtx specific tests
-//use grin_wallet_libwallet::Slate;
+//! Slate versioning tests
+
+use grin_core::core::transaction::{KernelFeatures, NRDRelativeHeight};
+use grin_core::core::FeeFields;
+use grin_wallet_libwallet::{Slate, SlateVersion, VersionedSlate};
+
+#[test]
+fn roundtrip() {
+	let fee = FeeFields::new(0, 42).unwrap();
+	let features = [
+		KernelFeatures::Plain { fee },
+		KernelFeatures::HeightLocked {
+			fee,
+			lock_height: 500_000,
+		},
+		KernelFeatures::NoRecentDuplicate {
+			fee,
+			relative_height: NRDRelativeHeight::new(10).unwrap(),
+		},
+	];
+
+	for expected in features {
+		let slate = Slate::blank_with_kernel_features(2, false, expected).unwrap();
+		assert_eq!(slate.kernel_features, expected.as_u8());
+		assert_eq!(slate.tx_or_err().unwrap().kernels()[0].features, expected);
+		let check = |decoded: Slate| {
+			assert_eq!(decoded.kernel_features, expected.as_u8());
+			assert_eq!(decoded.kernel_features_args, slate.kernel_features_args);
+			assert_eq!(decoded.tx.unwrap().kernels()[0].features, expected);
+		};
+
+		let versioned = VersionedSlate::into_version(slate.clone(), SlateVersion::V4).unwrap();
+		let json = serde_json::to_string(&versioned).unwrap();
+		let versioned: VersionedSlate = serde_json::from_str(&json).unwrap();
+		check(versioned.into());
+
+		if expected.is_nrd() {
+			assert!(slate.create_slatepack(None, vec![]).is_err());
+			continue;
+		}
+		let slatepack = slate.create_slatepack(None, vec![]).unwrap();
+		check(slatepack.get_slate().unwrap());
+	}
+}
+
+#[test]
+fn binary_features() {
+	let features = KernelFeatures::HeightLocked {
+		fee: FeeFields::zero(),
+		lock_height: 10,
+	};
+	let slate = Slate::blank_with_kernel_features(2, false, features).unwrap();
+	let mut slatepack = slate.create_slatepack(None, vec![]).unwrap();
+
+	// Feature byte after version, UUID, state, offset and optional field flags
+	assert_eq!(slatepack.payload[54], KernelFeatures::HEIGHT_LOCKED_U8);
+	slatepack.payload[54] = KernelFeatures::NO_RECENT_DUPLICATE_U8;
+	let error = slatepack.get_slate().unwrap_err();
+	assert!(error.to_string().contains("NRD kernels are not supported"));
+
+	slatepack.payload[..2].copy_from_slice(&5u16.to_be_bytes());
+	let error = slatepack.get_slate().unwrap_err();
+	assert!(error.to_string().contains("unsupported protocol version"));
+}
+
+#[test]
+fn invalid_kernel_features() {
+	let mut slate = Slate::blank(2, false);
+	for feature in [KernelFeatures::COINBASE_U8, 4] {
+		slate.kernel_features = feature;
+		assert!(slate.create_slatepack(None, vec![]).is_err());
+	}
+	slate.kernel_features = KernelFeatures::HEIGHT_LOCKED_U8;
+	assert!(slate.create_slatepack(None, vec![]).is_err());
+	let json = serde_json::to_string(&slate).unwrap();
+	assert!(Slate::deserialize_upgrade(&json).is_err());
+
+	slate.kernel_features = KernelFeatures::NO_RECENT_DUPLICATE_U8;
+	slate.kernel_features_args = Some(Default::default());
+	let versioned = VersionedSlate::into_version(slate, SlateVersion::V4).unwrap();
+	let json = serde_json::to_string(&versioned).unwrap();
+	assert!(serde_json::from_str::<VersionedSlate>(&json).is_err());
+	assert!(Slate::upgrade(versioned).is_err());
+
+	assert!(matches!(
+		Slate::blank_with_kernel_features(2, false, KernelFeatures::Coinbase),
+		Err(grin_wallet_libwallet::Error::InvalidKernelFeatures(1))
+	));
+}
 
 // test all slate conversions
 /* TODO: Turn back on upon release of new slate version

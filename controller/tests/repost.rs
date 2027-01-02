@@ -237,3 +237,51 @@ fn wallet_file_repost() {
 	}
 	clean_output_dir(test_dir);
 }
+
+#[test]
+fn nrd_store() -> Result<(), libwallet::Error> {
+	use core::core::{FeeFields, KernelFeatures, NRDRelativeHeight};
+	use core::global;
+	use grin_keychain::ExtKeychain;
+	use libwallet::{api_impl::owner, Slate, SlateVersion, VersionedSlate, WalletBackend};
+
+	let dir = "test_output/nrd_store";
+	setup(dir);
+	let client = impls::HTTPNodeClient::new("http://127.0.0.1:1", None, Duration::from_secs(1))?;
+	let wallet = WalletBackend::<_, ExtKeychain>::new(dir, client)?;
+	let slate = Slate::blank_with_kernel_features(
+		2,
+		false,
+		KernelFeatures::NoRecentDuplicate {
+			fee: FeeFields::from(42),
+			relative_height: NRDRelativeHeight::new(10)?,
+		},
+	)?;
+	let tx = slate.tx.unwrap();
+	let id = slate.id.to_string();
+	wallet.store_tx(&id, &tx)?;
+	global::set_local_nrd_enabled(true);
+	let stored = owner::get_stored_tx(&wallet, None, Some(&slate.id))?.unwrap();
+	assert_eq!(stored.tx.as_ref(), Some(&tx));
+	let v4 = VersionedSlate::into_version(stored, SlateVersion::V4)?;
+	assert_eq!(
+		Slate::from(v4).tx_or_err()?.kernels()[0].features,
+		tx.kernels()[0].features
+	);
+	global::set_local_nrd_enabled(false);
+	assert!(matches!(
+		wallet.get_stored_tx(&id),
+		Err(libwallet::Error::StoredTx(_))
+	));
+	let path = PathBuf::from(dir).join(format!("saved_txs/{id}.grintx"));
+	for data in ["not hex", "00"] {
+		std::fs::write(&path, data)?;
+		assert!(matches!(
+			wallet.get_stored_tx(&id),
+			Err(libwallet::Error::StoredTx(_))
+		));
+	}
+	drop(wallet);
+	clean_output_dir(dir);
+	Ok(())
+}

@@ -213,15 +213,16 @@ impl Slate {
 	/// Recieve a slate, upgrade it to the latest version internally
 	/// Throw error if this can't be done
 	pub fn deserialize_upgrade(slate_json: &str) -> Result<Slate, Error> {
-		let v_slate: VersionedSlate =
-			serde_json::from_str(slate_json).map_err(|_| Error::SlateVersionParse)?;
-		Slate::upgrade(v_slate)
+		serde_json::from_str::<VersionedSlate>(slate_json)
+			.map(Self::from)
+			.map_err(|_| Error::SlateVersionParse)
 	}
 
 	/// Upgrade a versioned slate
 	pub fn upgrade(v_slate: VersionedSlate) -> Result<Slate, Error> {
-		let VersionedSlate::V4(v4) = v_slate;
-		Ok(v4.into())
+		let slate = Self::from(v_slate);
+		slate.kernel_features()?;
+		Ok(slate)
 	}
 	/// Compact the slate for initial sending, storing the excess + offset explicit
 	/// and removing my input/output data
@@ -268,6 +269,32 @@ impl Slate {
 			kernel_features_args: None,
 		}
 	}
+
+	/// Create a new slate with the provided kernel features.
+	/// V4 binary Slatepacks do not support NRD kernels
+	pub fn blank_with_kernel_features(
+		num_participants: u8,
+		is_invoice: bool,
+		kernel_features: KernelFeatures,
+	) -> Result<Slate, Error> {
+		let feature = kernel_features.as_u8();
+		let (fee, height) = match kernel_features {
+			KernelFeatures::Plain { fee } => (fee, None),
+			KernelFeatures::Coinbase => return Err(Error::InvalidKernelFeatures(feature)),
+			KernelFeatures::HeightLocked { fee, lock_height } => (fee, Some(lock_height)),
+			KernelFeatures::NoRecentDuplicate {
+				fee,
+				relative_height,
+			} => (fee, Some(relative_height.into())),
+		};
+		let mut slate = Slate::blank(num_participants, is_invoice);
+		slate.fee_fields = fee;
+		slate.kernel_features = feature;
+		slate.kernel_features_args = height.map(|lock_height| KernelFeaturesArgs { lock_height });
+		slate.update_kernel()?;
+		Ok(slate)
+	}
+
 	/// Removes any signature data that isn't mine, for compacting
 	/// slates for a return journey
 	pub fn remove_other_sigdata<K>(
@@ -333,31 +360,37 @@ impl Slate {
 		self.add_participant_info(keychain, context, None)
 	}
 
+	fn kernel_features(&self) -> Result<KernelFeatures, Error> {
+		Self::parse_kernel_features(
+			self.kernel_features,
+			self.fee_fields,
+			self.kernel_features_args.as_ref().map(|a| a.lock_height),
+		)
+	}
+
 	// Build kernel features based on variant and associated data.
 	// 0: plain
 	// 1: coinbase (invalid)
 	// 2: height_locked (with associated lock_height)
 	// 3: NRD (with associated relative_height)
 	// Any other value is invalid.
-	fn kernel_features(&self) -> Result<KernelFeatures, Error> {
-		match self.kernel_features {
-			0 => Ok(KernelFeatures::Plain {
-				fee: self.fee_fields,
+	pub(crate) fn parse_kernel_features(
+		feature: u8,
+		fee: FeeFields,
+		height: Option<u64>,
+	) -> Result<KernelFeatures, Error> {
+		let lock_height =
+			|| height.ok_or_else(|| Error::KernelFeaturesMissing("lock_height".into()));
+		match feature {
+			KernelFeatures::PLAIN_U8 => Ok(KernelFeatures::Plain { fee }),
+			KernelFeatures::COINBASE_U8 => Err(Error::InvalidKernelFeatures(feature)),
+			KernelFeatures::HEIGHT_LOCKED_U8 => Ok(KernelFeatures::HeightLocked {
+				fee,
+				lock_height: lock_height()?,
 			}),
-			1 => Err(Error::InvalidKernelFeatures(1)),
-			2 => Ok(KernelFeatures::HeightLocked {
-				fee: self.fee_fields,
-				lock_height: match &self.kernel_features_args {
-					Some(a) => a.lock_height,
-					None => return Err(Error::KernelFeaturesMissing("lock_height".to_string())),
-				},
-			}),
-			3 => Ok(KernelFeatures::NoRecentDuplicate {
-				fee: self.fee_fields,
-				relative_height: match &self.kernel_features_args {
-					Some(a) => NRDRelativeHeight::new(a.lock_height)?,
-					None => return Err(Error::KernelFeaturesMissing("lock_height".to_string())),
-				},
+			KernelFeatures::NO_RECENT_DUPLICATE_U8 => Ok(KernelFeatures::NoRecentDuplicate {
+				fee,
+				relative_height: NRDRelativeHeight::new(lock_height()?)?,
 			}),
 			n => Err(Error::UnknownKernelFeatures(n)),
 		}
@@ -681,7 +714,10 @@ impl Slate {
 		let out_slate = VersionedSlate::into_version(self.clone(), SlateVersion::V4)?;
 		let bin_slate = VersionedBinSlate::try_from(out_slate).map_err(|_| Error::SlatepackSer)?;
 		let mut slatepack = Slatepack::default();
-		slatepack.payload = byte_ser::to_bytes(&bin_slate).map_err(|_| Error::SlatepackSer)?;
+		slatepack.payload = byte_ser::to_bytes(&bin_slate).map_err(|e| {
+			error!("Slatepack serialization error: {}", e);
+			Error::SlatepackSer
+		})?;
 		slatepack.sender = sender;
 		slatepack.try_encrypt_payload(recipients)?;
 		Ok(slatepack)
@@ -942,6 +978,8 @@ pub fn tx_from_slate_v4(slate: &SlateV4) -> Option<Transaction> {
 	let secp = secp.lock();
 	let mut calc_slate = Slate::blank(2, false);
 	calc_slate.fee_fields = slate.fee;
+	calc_slate.kernel_features = slate.feat;
+	calc_slate.kernel_features_args = slate.feat_args.as_ref().map(KernelFeaturesArgs::from);
 	for d in slate.sigs.iter() {
 		calc_slate.participant_data.push(ParticipantData {
 			public_blind_excess: d.xs,
@@ -957,18 +995,12 @@ pub fn tx_from_slate_v4(slate: &SlateV4) -> Option<Transaction> {
 		Ok(s) => s,
 		Err(_) => Signature::from_raw_data(&[0; 64]).unwrap(),
 	};
+	let features = calc_slate
+		.kernel_features()
+		.inspect_err(|e| error!("Kernel features error: {}", e))
+		.ok()?;
 	let kernel = TxKernel {
-		features: match slate.feat {
-			0 => KernelFeatures::Plain { fee: slate.fee },
-			1 => KernelFeatures::HeightLocked {
-				fee: slate.fee,
-				lock_height: match slate.feat_args.as_ref() {
-					Some(a) => a.lock_hgt,
-					None => 0,
-				},
-			},
-			_ => KernelFeatures::Plain { fee: slate.fee },
-		},
+		features,
 		excess,
 		excess_sig,
 	};

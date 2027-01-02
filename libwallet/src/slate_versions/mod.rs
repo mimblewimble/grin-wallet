@@ -50,7 +50,15 @@ pub enum SlateVersion {
 /// deserialize newer versions first, then falls back to older versions.
 pub enum VersionedSlate {
 	/// Current (4.0.0 Onwards )
-	V4(SlateV4),
+	V4(#[serde(deserialize_with = "deserialize_v4")] SlateV4),
+}
+
+fn deserialize_v4<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SlateV4, D::Error> {
+	let slate = <SlateV4 as serde::Deserialize>::deserialize(d)?;
+	let height = slate.feat_args.as_ref().map(|a| a.lock_hgt);
+	Slate::parse_kernel_features(slate.feat, slate.fee, height)
+		.map_err(serde::de::Error::custom)?;
+	Ok(slate)
 }
 
 impl VersionedSlate {
@@ -77,13 +85,22 @@ impl From<VersionedSlate> for Slate {
 	}
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 #[serde(untagged)]
 /// Binary versions, can only be parsed 1:1 into the appropriate
 /// version, and VersionedSlate can up/downgrade from there
 pub enum VersionedBinSlate {
 	/// Version 4, binary
 	V4(SlateV4Bin),
+}
+
+impl<'de> serde::Deserialize<'de> for VersionedBinSlate {
+	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+	where
+		D: serde::Deserializer<'de>,
+	{
+		<SlateV4Bin as serde::Deserialize>::deserialize(deserializer).map(Self::V4)
+	}
 }
 
 impl TryFrom<VersionedSlate> for VersionedBinSlate {
