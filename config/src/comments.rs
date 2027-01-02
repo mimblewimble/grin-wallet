@@ -61,8 +61,7 @@ fn comments() -> HashMap<String, String> {
 	retval.insert(
 		"api_secret_path".to_string(),
 		"
-#path of the secret token used by the API to authenticate the calls
-#comment it to disable basic auth
+#path to the secret file required for Owner API basic authentication
 "
 		.to_string(),
 	);

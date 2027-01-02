@@ -19,17 +19,48 @@ extern crate grin_wallet_impls as impls;
 extern crate grin_wallet_util;
 
 use grin_core::consensus::REWARD;
+use grin_keychain::ExtKeychain;
+use grin_util::Mutex;
 use grin_wallet_libwallet as libwallet;
 use impls::test_framework::{self, LocalWalletClient};
+use libwallet::api_impl::owner;
 use libwallet::slatepack::SlatepackAddressIndex;
-use libwallet::{InitTxArgs, IssueInvoiceTxArgs, TxLogEntryType};
-use std::sync::atomic::Ordering;
+use libwallet::{InitTxArgs, IssueInvoiceTxArgs, TxLogEntry, TxLogEntryType};
+use libwallet::{StatusMessage, WalletInst, WalletLCProvider};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
 
 #[macro_use]
 mod common;
 use common::{clean_output_dir, create_wallet_proxy, setup};
+
+type Provider = impls::DefaultLCProvider<LocalWalletClient, ExtKeychain>;
+type Lifecycle<'a> = dyn WalletLCProvider<'static, LocalWalletClient, ExtKeychain> + 'a;
+
+struct SwitchAccount {
+	wallet: Box<dyn WalletInst<'static, Provider, LocalWalletClient, ExtKeychain>>,
+	early: Arc<AtomicBool>,
+	switch_next: bool,
+	status: Mutex<mpsc::Receiver<StatusMessage>>,
+}
+
+impl WalletInst<'static, Provider, LocalWalletClient, ExtKeychain> for SwitchAccount {
+	fn lc_provider(&mut self) -> Result<&mut Lifecycle<'_>, libwallet::Error> {
+		let provider = self.wallet.lc_provider()?;
+		// Switch at the first opportunity after the refresh picks its account
+		if self.switch_next {
+			provider.wallet_inst()?.set_active_account(None, "other")?;
+		}
+		self.switch_next = self.early.swap(false, Ordering::Relaxed);
+		let mut status = self.status.get_mut().try_iter();
+		if status.any(|msg| matches!(msg, StatusMessage::ScanningComplete(_))) {
+			provider.wallet_inst()?.set_active_account(None, "target")?;
+		}
+		Ok(provider)
+	}
+}
 
 /// Test cutoff block times
 fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
@@ -82,7 +113,7 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 
 	let amount = 60_000_000_000;
 	// note this will increment the block count as part of the transaction "Posting"
-	let args = InitTxArgs {
+	let mut ttl_args = InitTxArgs {
 		src_acct_name: None,
 		amount,
 		minimum_confirmations: 2,
@@ -92,7 +123,7 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 		ttl_blocks: Some(2),
 		..Default::default()
 	};
-	let slate_i = api1.init_send_tx(mask1, args)?;
+	let slate_i = api1.init_send_tx(mask1, ttl_args.clone())?;
 	let mut invoice = api2.issue_invoice_tx(
 		mask2,
 		IssueInvoiceTxArgs {
@@ -422,7 +453,7 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	api1.tx_lock_outputs(mask1, &payment)?;
 	assert_eq!(
 		api1.finalize_tx(mask1, &payment).unwrap_err(),
-		libwallet::Error::TransactionDoesntExist(payment.id.to_string())
+		libwallet::Error::SlateState
 	);
 	let finalized_invoice = api2.finalize_tx(mask2, &payment)?;
 	assert_eq!(finalized_invoice.ttl_cutoff_height, payer_cutoff);
@@ -609,6 +640,140 @@ fn ttl_cutoff_test_impl(test_dir: &'static str) -> Result<(), libwallet::Error> 
 	let _ = test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 2, false);
 	let (_, txs) = api1.retrieve_txs(mask1, true, None, Some(legacy_payment.id), None)?;
 	assert_eq!(txs[0].tx_type, TxLogEntryType::TxSentCancelled);
+
+	// Only the external recipient's reply is finalized
+	ttl_args.payment_proof_recipient_address =
+		Some(api2.get_slatepack_address(mask2, SlatepackAddressIndex(0))?);
+	let early = Arc::new(AtomicBool::new(false));
+	let (status_tx, status_rx) = mpsc::channel();
+	{
+		let mut wallet = wallet1.lock();
+		let empty = Box::new(impls::DefaultWalletImpl::new(client1.clone()).unwrap());
+		*wallet = Box::new(SwitchAccount {
+			wallet: std::mem::replace(&mut *wallet, empty),
+			early: early.clone(),
+			switch_next: false,
+			status: Mutex::new(status_rx),
+		});
+	}
+	for (account, sender_first, no_change) in [
+		("other", false, false),
+		("other", true, false),
+		("other", true, true),
+		("default", false, false),
+	] {
+		let (_, before) = api1.retrieve_summary_info(mask1, true, 1)?;
+		let mut args = ttl_args.clone();
+		if no_change {
+			args.amount = before.amount_currently_spendable;
+			args.minimum_confirmations = 1;
+			args.amount_includes_fee = Some(true);
+		}
+		let send = api1.init_send_tx(mask1, args)?;
+		api1.tx_lock_outputs(mask1, &send)?;
+		api1.set_active_account(mask1, account)?;
+		client1.send_tx_slate_direct("wallet1", &send)?;
+		let (_, txs) = api1.retrieve_txs(mask1, false, None, Some(send.id), None)?;
+		let received = txs
+			.iter()
+			.find(|t| t.tx_type == TxLogEntryType::TxReceived)
+			.unwrap();
+		api1.set_active_account(mask1, "default")?;
+		let reply = client1.send_tx_slate_direct("wallet2", &send)?;
+		let finalized = api1.finalize_tx(mask1, &reply)?;
+		let kernel = finalized.tx_or_err()?.kernels()[0].excess;
+		assert_ne!(received.kernel_excess, Some(kernel));
+		api1.post_tx(mask1, &finalized, false)?;
+		test_framework::award_blocks_to_wallet(&chain, wallet1.clone(), mask1, 2, false)?;
+
+		if sender_first {
+			early.store(true, Ordering::Relaxed);
+			let (ok, entries) = api1.retrieve_txs(mask1, true, None, Some(send.id), None)?;
+			assert!(ok);
+			api1.set_active_account(mask1, "default")?;
+			let (_, sent) = api1.retrieve_txs(mask1, false, None, Some(send.id), None)?;
+			assert_eq!(sent.len(), 1);
+			assert_eq!(sent[0].tx_type, TxLogEntryType::TxSent);
+			assert!(sent[0].confirmed);
+			assert_eq!(sent[0].amount_credited == 0, no_change);
+			assert_eq!(entries[0].tx_type, TxLogEntryType::TxReceived);
+		}
+		api1.set_active_account(mask1, account)?;
+		let (refreshed, txs) = api1.retrieve_txs(mask1, true, None, Some(send.id), None)?;
+		assert!(refreshed);
+		let tx = txs.iter().find(|t| t.id == received.id).unwrap();
+		assert!(!tx.confirmed);
+		assert_eq!(tx.tx_type, TxLogEntryType::TxReceivedCancelled);
+		assert_eq!(tx.kernel_excess, received.kernel_excess);
+		assert_eq!(tx.tx_slate_state, received.tx_slate_state);
+		assert_eq!(tx.stored_tx, received.stored_tx);
+		assert!(matches!(
+			api1.cancel_tx(mask1, Some(received.id), None),
+			Err(libwallet::Error::TransactionNotCancellable(_))
+		));
+
+		api1.set_active_account(mask1, "default")?;
+		let (refreshed, txs) = api1.retrieve_txs(mask1, true, None, Some(send.id), None)?;
+		assert!(refreshed);
+		assert!(txs
+			.iter()
+			.any(|t| t.confirmed && t.tx_type == TxLogEntryType::TxSent));
+		assert_eq!(txs.len(), if account == "default" { 2 } else { 1 });
+		let (_, after) = api1.retrieve_summary_info(mask1, false, 1)?;
+		assert_eq!(after.total, before.total + 3 * REWARD - send.amount);
+		let proof = api1.retrieve_payment_proof(mask1, false, None, Some(send.id))?;
+		assert_eq!(proof.excess, kernel);
+		assert_eq!(api1.verify_payment_proof(mask1, &proof)?, (true, false));
+	}
+
+	// A stale confirmed receipt must not stop other TTL cancellations
+	let pending = uuid::Uuid::new_v4();
+	let expired = uuid::Uuid::new_v4();
+	let due = uuid::Uuid::new_v4();
+	let unrelated = uuid::Uuid::new_v4();
+	let origin = api1.create_account_path(mask1, "origin")?;
+	let target = api1.create_account_path(mask1, "target")?;
+	{
+		wallet_inst!(wallet1, w);
+		let source = w.parent_key_id();
+		let dest = w.get_acct_path("other".into())?.unwrap().path;
+		let mut batch = w.batch(mask1)?;
+		let cutoff = Some(chain.head().unwrap().height);
+		for (parent, kind, id, confirmed, ttl) in [
+			(&source, TxLogEntryType::TxSent, pending, false, cutoff),
+			(&dest, TxLogEntryType::TxReceived, pending, true, cutoff),
+			(&source, TxLogEntryType::TxReceived, expired, false, cutoff),
+			// Same local ID in two fresh accounts
+			(&origin, TxLogEntryType::TxReceived, due, false, cutoff),
+			(&target, TxLogEntryType::TxReceived, unrelated, false, None),
+		] {
+			let mut entry = TxLogEntry::new(parent.clone(), kind, batch.next_tx_log_id(parent)?);
+			entry.tx_slate_id = Some(id);
+			entry.confirmed = confirmed;
+			entry.ttl_cutoff_height = ttl;
+			batch.save_tx_log_entry(entry, parent)?;
+		}
+		batch.commit()?;
+	}
+	for _ in 0..2 {
+		let (refreshed, entries) = api1.retrieve_txs(mask1, true, None, Some(expired), None)?;
+		assert!(refreshed);
+		assert_eq!(entries[0].tx_type, TxLogEntryType::TxReceivedCancelled);
+		let (_, entries) = api1.retrieve_txs(mask1, false, None, Some(pending), None)?;
+		assert_eq!(entries[0].tx_type, TxLogEntryType::TxSent);
+	}
+
+	// Switch accounts after the refresh has loaded its TTL entries
+	api1.set_active_account(mask1, "origin")?;
+	let (refreshed, receipts) =
+		owner::retrieve_txs(wallet1, mask1, &Some(status_tx), true, None, None, None)?;
+	assert!(refreshed);
+	assert_eq!(receipts[0].tx_slate_id, Some(unrelated));
+	assert_eq!(receipts[0].tx_type, TxLogEntryType::TxReceived);
+	api1.set_active_account(mask1, "origin")?;
+	let (_, entries) = api1.retrieve_txs(mask1, false, None, Some(due), None)?;
+	assert_eq!(entries[0].id, receipts[0].id);
+	assert_eq!(entries[0].tx_type, TxLogEntryType::TxReceivedCancelled);
 
 	// let logging finish
 	stopper.store(false, Ordering::Relaxed);

@@ -591,7 +591,7 @@ fn slatepack_api_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 			..Default::default()
 		},
 	)?;
-	for (slate, expected) in [(&invoice, 1), (&send, 2), (&next, 3)] {
+	for (slate, expected) in [(&invoice, 0), (&send, 1), (&next, 0)] {
 		wallet_inst!(wallet1, w);
 		let context = w.get_private_context(mask1, slate.id.as_bytes())?;
 		assert_eq!(context.parent_key_id, w.parent_key_id());
@@ -599,6 +599,12 @@ fn slatepack_api_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 			context.payment_proof_derivation_index,
 			Some(SlatepackAddressIndex(expected))
 		);
+		if slate.state == libwallet::SlateState::Invoice1 {
+			let tx = w
+				.get_tx_log_entry(&slate.id, &context.parent_key_id)?
+				.unwrap();
+			assert_eq!(tx.address_index, context.payment_proof_derivation_index);
+		}
 	}
 	api1.set_active_account(mask1, "default")?;
 	let invoice = api1.issue_invoice_tx(
@@ -613,7 +619,7 @@ fn slatepack_api_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 		assert_eq!(
 			w.get_private_context(mask1, invoice.id.as_bytes())?
 				.payment_proof_derivation_index,
-			Some(SlatepackAddressIndex(2))
+			Some(SlatepackAddressIndex(0))
 		);
 	}
 
