@@ -1632,6 +1632,7 @@ where
 				let mut batch = w.batch(keychain_mask)?;
 				tx.confirmed = true;
 				tx.update_confirmation_ts();
+				tx.confirmed_height = Some(k.1);
 				batch.save_tx_log_entry(tx.clone(), &tx.parent_key_id)?;
 				batch.commit()?;
 			}

@@ -127,6 +127,14 @@ pub fn outputs(
 	Ok(())
 }
 
+fn confirmation_height(tx: &TxLogEntry) -> String {
+	match tx.confirmed_height {
+		Some(h) => h.to_string(),
+		None if tx.confirmed => "Unknown".to_owned(),
+		None => "None".to_owned(),
+	}
+}
+
 /// Display transaction log in a pretty way
 pub fn txs(
 	account: &str,
@@ -157,7 +165,7 @@ pub fn txs(
 			bMG->"Id",
 			bMG->"Type (State)",
 			bMG->"Shared Transaction Id \nKernel",
-			bMG->"Creation Time \nConfirmation Time",
+			bMG->"Creation Time \nConfirmation Height",
 			bMG->"Payment Proof \nTTL Cutoff Height",
 			bMG->"Inputs \nOutputs",
 			bMG->"Credited \nDebited",
@@ -168,7 +176,7 @@ pub fn txs(
 			bFD	->"Id",
 			bFD->"Type (State)",
 			bFD->"Shared Transaction Id \nKernel",
-			bFD->"Creation Time \nConfirmation Time",
+			bFD->"Creation Time \nConfirmation Height",
 			bFD->"Payment Proof \nTTL Cutoff Height",
 			bFD->"Inputs \nOutputs",
 			bFD->"Credited \nDebited",
@@ -210,10 +218,7 @@ pub fn txs(
 			Some(b) => b.to_string(),
 			None => "None".to_owned(),
 		};
-		let confirmation_ts = match t.confirmation_ts {
-			Some(m) => format!("{}", m.format("%Y-%m-%d %H:%M:%S")),
-			None => "None".to_owned(),
-		};
+		let confirmed_height = confirmation_height(t);
 		let num_inputs = format!("{}", t.num_inputs);
 		let num_outputs = format!("{}", t.num_outputs);
 		let amount_debited_str = amount_to_hr_string(t.amount_debited, true);
@@ -256,7 +261,7 @@ pub fn txs(
 				bFD->"",
 				bFC->entry_type_desc,
 				bFB->kernel_excess,
-				bFB->confirmation_ts,
+				bFB->confirmed_height,
 				bFB->ttl_cutoff_height,
 				bFC->num_outputs,
 				bFR->amount_debited_str,
@@ -277,7 +282,7 @@ pub fn txs(
 				bFD->"",
 				bFb->entry_type_desc,
 				bFB->kernel_excess,
-				bFB->confirmation_ts,
+				bFB->confirmed_height,
 				bFB->ttl_cutoff_height,
 				bFD->num_outputs,
 				bFR->amount_debited_str,
@@ -651,4 +656,21 @@ pub fn payment_proof(tx: &TxLogEntry) -> Result<(), Error> {
 	println!();
 
 	Ok(())
+}
+
+#[test]
+fn legacy_confirmation_height() {
+	use crate::keychain::ExtKeychainPath;
+
+	let parent = ExtKeychainPath::new(1, 0, 0, 0, 0).to_identifier();
+	let mut tx = TxLogEntry::new(parent, TxLogEntryType::TxReceived, 0);
+	assert_eq!(confirmation_height(&tx), "None");
+	tx.confirmed = true;
+	tx.confirmed_height = Some(42);
+	assert_eq!(confirmation_height(&tx), "42");
+
+	let mut legacy = serde_json::to_value(tx).unwrap();
+	legacy.as_object_mut().unwrap().remove("confirmed_height");
+	let tx = serde_json::from_value(legacy).unwrap();
+	assert_eq!(confirmation_height(&tx), "Unknown");
 }
