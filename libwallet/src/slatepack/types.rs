@@ -196,7 +196,7 @@ impl Slatepack {
 
 		let decryptor = match age::Decryptor::new(&self.payload[..])? {
 			age::Decryptor::Recipients(d) => d,
-			_ => unreachable!(),
+			_ => return Err(Error::SlatepackDeser("Unsupported decryptor".into())),
 		};
 		let mut decrypted = vec![];
 		let mut reader = decryptor.decrypt(std::iter::once(&key as &dyn age::Identity))?;
@@ -960,6 +960,26 @@ fn slatepack_decrypt_rejects_malformed_plaintexts() -> Result<(), Error> {
 		));
 	}
 
+	Ok(())
+}
+
+#[test]
+fn slatepack_decrypt_rejects_passphrase() -> Result<(), Error> {
+	use age::secrecy::SecretString;
+	use grin_core::global;
+
+	global::set_local_chain_type(global::ChainTypes::AutomatedTesting);
+	let (ed_sec_key, _) = slatepack_test_decryption_key();
+	let encryptor = age::Encryptor::with_user_passphrase(SecretString::new("test".into()));
+	let mut slatepack = Slatepack {
+		mode: 1,
+		payload: encryptor.wrap_output(Vec::new())?.finish()?,
+		..Slatepack::default()
+	};
+	assert!(matches!(
+		slatepack.try_decrypt_payload(Some(&ed_sec_key)),
+		Err(Error::SlatepackDeser(_))
+	));
 	Ok(())
 }
 
