@@ -16,7 +16,7 @@
 
 use super::resp_types::*;
 use crate::api::json_rpc::{build_request, Request, Response};
-use crate::api::{self, LocatedTxKernel, OutputListing, OutputPrintable};
+use crate::api::{self, BlockListing, LocatedTxKernel, OutputListing, OutputPrintable};
 use crate::client_utils::{Client, RUNTIME};
 use crate::core::core::{Transaction, TxKernel};
 use crate::libwallet;
@@ -159,6 +159,16 @@ impl NodeClient for HTTPNodeClient {
 	fn get_chain_tip(&self) -> Result<(u64, String), libwallet::Error> {
 		let result = self.send_json_request::<GetTipResp>("get_tip", &serde_json::Value::Null)?;
 		Ok((result.height, result.last_block_pushed))
+	}
+
+	fn get_block_outputs(
+		&self,
+		height: u64,
+	) -> Result<Option<Vec<pedersen::Commitment>>, libwallet::Error> {
+		let params = json!([height, height, 1, false]);
+		let list = self.send_json_request::<BlockListing>("get_blocks", &params)?;
+		let block = list.blocks.first();
+		Ok(block.map(|b| b.outputs.iter().map(|o| o.commit).collect()))
 	}
 
 	/// Get kernel implementation

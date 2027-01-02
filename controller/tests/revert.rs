@@ -23,12 +23,13 @@ use grin_core::core::Transaction;
 use grin_core::global;
 use grin_keychain::ExtKeychain;
 use grin_util::secp::key::SecretKey;
-use grin_wallet_api::Owner;
+use grin_wallet_api::{Foreign, Owner};
 use grin_wallet_impls::test_framework::*;
 use grin_wallet_impls::{DefaultLCProvider, PathToSlate, SlatePutter};
 use grin_wallet_libwallet as libwallet;
 use grin_wallet_libwallet::api_impl::types::InitTxArgs;
 use log::error;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -44,6 +45,7 @@ type Wallet = grin_wallet_libwallet::WalletHandle<
 #[allow(clippy::type_complexity)]
 fn revert(
 	test_dir: &'static str,
+	stateless: bool,
 ) -> Result<
 	(
 		Arc<chain::Chain>,
@@ -154,7 +156,19 @@ fn revert(
 	let send_file = format!("{}/part_tx_1.tx", test_dir);
 	PathToSlate(send_file.into()).put_tx(&slate, false)?;
 	api1.tx_lock_outputs(mask1, &slate)?;
-	let slate = client1.send_tx_slate_direct("wallet2", &slate)?;
+	let slate = if stateless {
+		let mut api = Foreign::new(
+			wallet2.clone(),
+			PathBuf::from(test_dir),
+			mask2_i.clone(),
+			None,
+			false,
+		);
+		api.stateless = true;
+		api.receive_tx(&slate, None, None)?
+	} else {
+		client1.send_tx_slate_direct("wallet2", &slate)?
+	};
 	let slate = api1.finalize_tx(mask1, &slate)?;
 	let tx = slate.tx.expect("tx from slate");
 
@@ -181,9 +195,10 @@ fn revert(
 	assert_eq!(info.amount_reverted, 0);
 	// check tx log as well
 	let (_, txs) = api2.retrieve_txs(mask2, true, None, None, None)?;
-	assert_eq!(txs.len(), 1);
-	assert_eq!(txs[0].tx_type, libwallet::TxLogEntryType::TxReceived);
-	assert!(!&txs[0].confirmed);
+	assert_eq!(txs.len(), if stateless { 0 } else { 1 });
+	assert!(txs
+		.iter()
+		.all(|t| t.tx_type == libwallet::TxLogEntryType::TxReceived && !t.confirmed));
 
 	// Update parallel chain
 	assert_eq!(chain2.head_header().unwrap().height, 0);
@@ -230,7 +245,7 @@ fn revert(
 	assert_eq!(txs.len(), 1);
 	assert_eq!(txs[0].tx_type, libwallet::TxLogEntryType::TxReceived);
 	assert!(&txs[0].confirmed);
-	assert!(&txs[0].kernel_excess.is_some());
+	assert_eq!(txs[0].kernel_excess.is_some(), !stateless);
 	assert!(&txs[0].reverted_after.is_none());
 
 	// Attach more blocks to the parallel chain, making it the longest one
@@ -279,9 +294,9 @@ fn revert(
 	))
 }
 
-fn revert_reconfirm_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
+fn revert_reconfirm_impl(test_dir: &'static str, stateless: bool) -> Result<(), libwallet::Error> {
 	let (chain, stopper, sent, bh, tx, wallet1, mask1_i, _wallet2, mask2_i, _api1, api2) =
-		revert(test_dir)?;
+		revert(test_dir, stateless)?;
 	let mask1 = mask1_i.as_ref();
 	let mask2 = mask2_i.as_ref();
 
@@ -312,7 +327,7 @@ fn revert_reconfirm_impl(test_dir: &'static str) -> Result<(), libwallet::Error>
 }
 
 fn revert_cancel_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
-	let (_, stopper, sent, bh, _, _, _, _wallet2, mask2_i, _api1, api2) = revert(test_dir)?;
+	let (_, stopper, sent, bh, _, _, _, _wallet2, mask2_i, _api1, api2) = revert(test_dir, false)?;
 	let mask2 = mask2_i.as_ref();
 
 	// Sanity check
@@ -354,7 +369,17 @@ fn revert_cancel_impl(test_dir: &'static str) -> Result<(), libwallet::Error> {
 fn tx_revert_reconfirm() {
 	let test_dir = "test_output/revert_tx";
 	setup(test_dir);
-	if let Err(e) = revert_reconfirm_impl(test_dir) {
+	if let Err(e) = revert_reconfirm_impl(test_dir, false) {
+		panic!("Libwallet Error: {}", e);
+	}
+	clean_output_dir(test_dir);
+}
+
+#[test]
+fn stateless_revert_reconfirm() {
+	let test_dir = "test_output/revert_stateless";
+	setup(test_dir);
+	if let Err(e) = revert_reconfirm_impl(test_dir, true) {
 		panic!("Libwallet Error: {}", e);
 	}
 	clean_output_dir(test_dir);

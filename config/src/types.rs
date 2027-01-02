@@ -60,6 +60,8 @@ pub struct WalletConfig {
 	/// Scaling factor from transaction weight to transaction fee
 	/// should match accept_fee_base parameter in grin-server
 	pub accept_fee_base: Option<u64>,
+	/// Whether the Foreign listener answers without saving a pending payment
+	pub stateless_receive: Option<bool>,
 }
 
 impl Default for WalletConfig {
@@ -79,6 +81,7 @@ impl Default for WalletConfig {
 			tls_certificate_key: None,
 			dark_background_color_scheme: Some(true),
 			accept_fee_base: None,
+			stateless_receive: Some(false),
 		}
 	}
 }

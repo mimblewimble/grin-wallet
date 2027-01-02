@@ -19,6 +19,7 @@
 use crate::api::{self, LocatedTxKernel};
 use crate::chain::types::NoopAdapter;
 use crate::chain::Chain;
+use crate::core::core::hash::Hashed;
 use crate::core::core::{Transaction, TxKernel};
 use crate::core::global::{set_local_chain_type, ChainTypes};
 use crate::core::pow;
@@ -160,6 +161,7 @@ where
 				"send_tx_slate" => self.send_tx_slate(m)?,
 				"post_tx" => self.post_tx(m)?,
 				"get_kernel" => self.get_kernel(m)?,
+				"get_block_outputs" => self.get_block_outputs(m)?,
 				_ => panic!("Unknown Wallet Proxy Message"),
 			};
 
@@ -352,6 +354,25 @@ where
 			body: serde_json::to_string(&k).unwrap(),
 		})
 	}
+
+	/// get the outputs of a block, as hex
+	fn get_block_outputs(
+		&mut self,
+		m: WalletProxyMessage,
+	) -> Result<WalletProxyMessage, libwallet::Error> {
+		let header = self.chain.get_header_by_height(m.body.parse().unwrap());
+		let block = header.and_then(|h| self.chain.get_block(&h.hash())).ok();
+		let outputs: Option<Vec<String>> = block.map(|b| {
+			let outputs = b.outputs().iter();
+			outputs.map(|o| o.commitment().0.to_hex()).collect()
+		});
+		Ok(WalletProxyMessage {
+			sender_id: "node".to_owned(),
+			dest: m.sender_id,
+			method: m.method,
+			body: serde_json::to_string(&outputs).unwrap(),
+		})
+	}
 }
 
 #[derive(Clone)]
@@ -464,6 +485,23 @@ impl NodeClient for LocalWalletClient {
 		})?;
 		let split: Vec<&str> = res.split(',').collect();
 		Ok((split[0].parse::<u64>().unwrap(), split[1].to_owned()))
+	}
+
+	fn get_block_outputs(
+		&self,
+		height: u64,
+	) -> Result<Option<Vec<pedersen::Commitment>>, libwallet::Error> {
+		let m = WalletProxyMessage {
+			sender_id: self.id.clone(),
+			dest: self.node_url().to_owned(),
+			method: "get_block_outputs".to_owned(),
+			body: height.to_string(),
+		};
+		self.proxy_tx.lock().send(m).unwrap();
+		let m = self.rx.lock().recv().unwrap();
+		let outputs: Option<Vec<String>> = serde_json::from_str(&m.body).unwrap();
+		let commit = |c: &String| Commitment::from_vec(util::from_hex(c).unwrap());
+		Ok(outputs.map(|o| o.iter().map(commit).collect()))
 	}
 
 	/// Retrieve outputs from node

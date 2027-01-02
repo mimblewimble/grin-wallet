@@ -313,7 +313,7 @@ impl EncryptionErrorResponse {
 pub struct ConfigPath(Arc<Mutex<PathBuf>>);
 
 impl ConfigPath {
-	pub(crate) fn get(&self) -> PathBuf {
+	pub fn get(&self) -> PathBuf {
 		self.0.lock().clone()
 	}
 
